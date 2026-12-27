@@ -1591,6 +1591,7 @@ std::string CompilerFlags(const std::vector<fs::path>& include_dirs)
   // huge switch functions DolRecomp emits. Without it the compile needs 44% less CPU;
   // both overlay tests pass and the game runs as fast (measured 2026-12-15).
   std::string flags = "-std=c11 -O2 -g0 -ffp-contract=off -fno-fast-math -fvisibility=hidden"
+                      " -DGXRUNTIME_GAMECUBE_ONLY=1 -DGXRUNTIME_NO_MEM_WRITE_JOURNAL=1"
                       " -mllvm -enable-gvn-memdep=false";
 #if defined(__x86_64__) || defined(_M_X64)
   flags += " -march=native";
@@ -1895,14 +1896,20 @@ bool BuildMainModule(const fs::path& exe_dir, const fs::path& data_dir, const fs
   }
 
   std::string flags = CompilerFlags({gen_dir, kit.gx_dir / "include", kit.abi_dir, build_dir});
+  flags += " -flto=thin";
   if (have_v3)
     flags += " -DDOLRECOMP_MODULE_HAVE_X86_64_V3=1";
-  std::string link_options;
+  std::string link_options = " -flto=thin";
+#if defined(__x86_64__) || defined(_M_X64)
+  link_options += " -march=native";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  link_options += " -mcpu=native";
+#endif
 #if defined(__linux__)
-  link_options = " -Wl,--version-script=\"" + (kit.template_dir / "module.exports").generic_string() +
-                 "\" -lm";
+  link_options += " -Wl,--version-script=\"" + (kit.template_dir / "module.exports").generic_string() +
+                  "\" -lm";
 #elif defined(__APPLE__)
-  link_options = " -lm";
+  link_options += " -lm";
 #endif
   const auto compile_t0 = std::chrono::steady_clock::now();
   std::uint64_t compiled_bytes = 0;
@@ -2563,7 +2570,7 @@ int FinishSetup(const fs::path& exe_dir, const fs::path& data_dir, const fs::pat
     if (!options.skip_recomp)
     {
       native_main = BuildMainModule(exe_dir, data_dir, game_dir,
-                                    "mp7-zig-0.14.0-O2-native-v3-nomemdep " + tool_stamp + " dol=" +
+                                    "mp7-zig-0.14.0-O2-native-v4-fastdispatch " + tool_stamp + " dol=" +
                                         mp7::Sha1OfFile(game_dir / "sys" / "main.dol"),
                                     workers);
     }

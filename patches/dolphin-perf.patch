@@ -1,197 +1,3 @@
-diff --git a/GXRuntime/include/core/cpu.h b/GXRuntime/include/core/cpu.h
-index e242b00..91b9a8b 100644
---- a/GXRuntime/include/core/cpu.h
-+++ b/GXRuntime/include/core/cpu.h
-@@ -34,6 +34,12 @@ extern "C" {
- //   field DolRecomp added to its generated-code CPUState in f0a86be. The
- //   prefix is shared with generated code, so the field must sit at the same
- //   offset on both sides; hosts that do not meter guest time may ignore it.
-+// - Not part of the CPUState ABI: the write-gather pipe fast path (g_gather_pipe_*, set by
-+//   the host with ppc_set_gather_pipe, like ppc_set_hle_hook). When installed, stores to the
-+//   pipe page (0xCC008000) append big-endian bytes at `g_gather_pipe_base +
-+//   *g_gather_pipe_count` inline and call `g_gather_pipe_burst` as soon as 32 or more bytes
-+//   are queued, exactly when the host's own pipe write would have burst. NULL (never
-+//   installed) keeps the external_write path, so old hosts and old modules still pair up.
- #define GXRUNTIME_CPU_ABI_VERSION 4u
- #define GXRUNTIME_CPU_ABI_DOLRECOMP_PREFIX 1u
- #define GXRUNTIME_CPU_ABI_EXTERNAL_POINTER_EXTENSION 1u
-@@ -165,6 +171,10 @@ struct CPUState {
-     PPCCacheControl cache_control;
- };
- 
-+extern u8* g_gather_pipe_base;
-+extern u64* g_gather_pipe_count;
-+extern void (*g_gather_pipe_burst)(void);
-+
- #include <stdio.h>
- 
- typedef void (*PPCMemWriteJournal)(u32 offset, u32 size, void* user);
-@@ -193,6 +203,31 @@ static GXRUNTIME_ALWAYS_INLINE u8* get_ram_ptr(CPUState* cpu, u32 addr, u32 size
-     return NULL;
- }
- 
-+/* Write-gather pipe store (0xCC008000 page). Only reached after get_ram_ptr missed, so
-+ * RAM stores pay nothing. Appends the value big-endian like the host's own pipe write and
-+ * calls the burst hook once 32 bytes are queued, so FIFO bytes, burst boundaries and the
-+ * point at which a burst happens are the same as through external_write. */
-+static GXRUNTIME_ALWAYS_INLINE bool gather_pipe_store(CPUState* cpu, u32 addr, u64 value, u32 size) {
-+    if ((addr & 0xFFFFF000u) != 0xCC008000u)
-+        return false;
-+    u64* count = g_gather_pipe_count;
-+    if (count == NULL)
-+        return false;
-+    u64 n = *count;
-+    u8* p = g_gather_pipe_base + n;
-+    switch (size) {
-+    case 1: *p = (u8)value; break;
-+    case 2: write_be16(p, (u16)value); break;
-+    case 4: write_be32(p, (u32)value); break;
-+    default: write_be64(p, value); break;
-+    }
-+    n += size;
-+    *count = n;
-+    if (n >= 32u)
-+        g_gather_pipe_burst();
-+    return true;
-+}
-+
- static GXRUNTIME_ALWAYS_INLINE void clear_matching_reservation(CPUState* cpu, u32 addr) {
-     u32 reserve_addr = cpu->reserve_addr & ~0x40000000u;
-     u32 store_addr = addr & ~0x40000000u;
-@@ -214,6 +249,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write64(CPUState* cpu, u32 addr, u64 val
-     u32 offset;
-     u8* ptr = get_ram_ptr(cpu, addr, 8, &offset);
-     if (ptr == NULL) {
-+        if (gather_pipe_store(cpu, addr, value, 8))
-+            return;
-         if (cpu->external_write) {
-             cpu->external_write(cpu, addr, value, 8);
-         }
-@@ -238,6 +275,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write32(CPUState* cpu, u32 addr, u32 val
-     u32 offset;
-     u8* ptr = get_ram_ptr(cpu, addr, 4, &offset);
-     if (ptr == NULL) {
-+        if (gather_pipe_store(cpu, addr, value, 4))
-+            return;
-         if (cpu->external_write) {
-             cpu->external_write(cpu, addr, value, 4);
-         }
-@@ -262,6 +301,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write16(CPUState* cpu, u32 addr, u16 val
-     u32 offset;
-     u8* ptr = get_ram_ptr(cpu, addr, 2, &offset);
-     if (ptr == NULL) {
-+        if (gather_pipe_store(cpu, addr, value, 2))
-+            return;
-         if (cpu->external_write) {
-             cpu->external_write(cpu, addr, value, 2);
-         }
-@@ -286,6 +327,8 @@ static GXRUNTIME_ALWAYS_INLINE void mem_write8(CPUState* cpu, u32 addr, u8 value
-     u32 offset;
-     u8* ptr = get_ram_ptr(cpu, addr, 1, &offset);
-     if (ptr == NULL) {
-+        if (gather_pipe_store(cpu, addr, value, 1))
-+            return;
-         if (cpu->external_write) {
-             cpu->external_write(cpu, addr, value, 1);
-         }
-@@ -418,35 +461,80 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr, bool indexed,
-  * StaticRecompCore::Run, on top of ppc_psq_load's own frame.
-  *
-  * Almost all of that is GQR type 0 -- plain IEEE singles, no quantisation and
-- * no scale -- which reduces to two 32-bit accesses and a float conversion.
-- * Quantised types (4..7), an invalid type, and the LSQE illegal-instruction
-- * check all fall through to the out-of-line version, so behaviour is unchanged.
-+ * no scale -- which reduces to one 8-byte (or, with W, 4-byte) MEM1 access and
-+ * a float conversion per lane. Quantised types (4..7), an invalid type, the
-+ * LSQE illegal-instruction check, anything outside MEM1 (or straddling its
-+ * end), MEM2 and an armed write journal all go to the out-of-line version,
-+ * which does the same thing word by word, so behaviour is unchanged.
-  *
-- * The win is bigger than skipping a call: at every generated site w, gqr_index,
-- * indexed and cia are literals, so inlining lets the compiler fold the LSQE
-- * test and the w branch away per site, which it cannot do across a call. */
--static inline bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
--                                       u8 gqr_index, bool indexed, u32 cia) {
-+ * Forced inline: at every generated site w, gqr_index, indexed and cia are
-+ * literals, so the LSQE test and the w branch fold away per site. Left to the
-+ * inliner, the largest chunks kept out-of-line copies (a module profile had
-+ * them at ~8% of guest time). */
-+#if defined(_MSC_VER)
-+#define GXRUNTIME_PSQ_INLINE __forceinline
-+#elif defined(__GNUC__) || defined(__clang__)
-+#define GXRUNTIME_PSQ_INLINE inline __attribute__((always_inline))
-+#else
-+#define GXRUNTIME_PSQ_INLINE inline
-+#endif
-+
-+static GXRUNTIME_PSQ_INLINE bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
-+                                                     u8 gqr_index, bool indexed, u32 cia) {
-     const u32 gqr = cpu->gqr[gqr_index & 7u];
-     if (((gqr >> 16) & 7u) == 0u && (indexed || (cpu->hid2 & PPC_HID2_LSQE) != 0u)) {
--        cpu->fpr[frD] = f64_value(convert_to_double(mem_read32(cpu, ea)));
--        cpu->ps1[frD] = w ? 1.0 : f64_value(convert_to_double(mem_read32(cpu, ea + 4u)));
--        return true;
-+        const u32 offset = (ea & ~0x40000000u) - 0x80000000u;
-+        const u32 size = w ? 4u : 8u;
-+        if (cpu->exram == NULL && offset <= cpu->ram_size - size) {
-+            const u8* ptr = cpu->ram + offset;
-+            if (w) {
-+                cpu->fpr[frD] = f64_value(convert_to_double(read_be32(ptr)));
-+                cpu->ps1[frD] = 1.0;
-+            } else {
-+                const u64 both = read_be64(ptr);
-+                cpu->fpr[frD] = f64_value(convert_to_double((u32)(both >> 32)));
-+                cpu->ps1[frD] = f64_value(convert_to_double((u32)both));
-+            }
-+            return true;
-+        }
-     }
-     return ppc_psq_load(cpu, frD, ea, w, gqr_index, indexed, cia);
- }
- 
--static inline bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
--                                        u8 gqr_index, bool indexed, u32 cia) {
-+static GXRUNTIME_PSQ_INLINE bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
-+                                                      u8 gqr_index, bool indexed, u32 cia) {
-     const u32 gqr = cpu->gqr[gqr_index & 7u];
-     if ((gqr & 7u) == 0u && (indexed || (cpu->hid2 & PPC_HID2_LSQE) != 0u)) {
--        mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(cpu->fpr[frS])));
--        if (!w)
--            mem_write32(cpu, ea + 4u, convert_to_single_ftz(f64_bits(cpu->ps1[frS])));
--        return true;
-+        const u32 offset = (ea & ~0x40000000u) - 0x80000000u;
-+        const u32 size = w ? 4u : 8u;
-+        if (cpu->exram == NULL && offset <= cpu->ram_size - size &&
-+            g_mem_write_journal == NULL) {
-+            u8* ptr = cpu->ram + offset;
-+            const u32 ps0 = convert_to_single_ftz(f64_bits(cpu->fpr[frS]));
-+            clear_matching_reservation(cpu, ea);
-+            if (w) {
-+                write_be32(ptr, ps0);
-+            } else {
-+                const u32 ps1 = convert_to_single_ftz(f64_bits(cpu->ps1[frS]));
-+                clear_matching_reservation(cpu, ea + 4u);
-+                write_be64(ptr, ((u64)ps0 << 32) | ps1);
-+            }
-+            return true;
-+        }
-+        if (g_gather_pipe_count != NULL && (ea & 0xFFFFF000u) == 0xCC008000u) {
-+            /* Same two (or one) 4-byte pipe stores ppc_psq_store would make. */
-+            const u32 ps0 = convert_to_single_ftz(f64_bits(cpu->fpr[frS]));
-+            mem_write32(cpu, ea, ps0);
-+            if (!w) {
-+                const u32 ps1 = convert_to_single_ftz(f64_bits(cpu->ps1[frS]));
-+                mem_write32(cpu, ea + 4u, ps1);
-+            }
-+            return true;
-+        }
-     }
-     return ppc_psq_store(cpu, frS, ea, w, gqr_index, indexed, cia);
- }
-+#undef GXRUNTIME_PSQ_INLINE
- u32 ppc_eciwx(CPUState* cpu, u32 ea, u32 cia);
- void ppc_ecowx(CPUState* cpu, u32 ea, u32 value, u32 cia);
- void ppc_tlbie(CPUState* cpu, u32 ea, u32 cia);
 diff --git a/GXRuntime/include/core/types.h b/GXRuntime/include/core/types.h
 index e3fe16a..cd15212 100644
 --- a/GXRuntime/include/core/types.h
@@ -372,562 +178,6 @@ index 345b960..fca0055 100644
     is not linked and cannot hold the definition. */
  unsigned dolrecomp_call_depth = 0;
  
-diff --git a/GXRuntime/src/core/cpu_interpreter_float.c b/GXRuntime/src/core/cpu_interpreter_float.c
-index a73f961..972d4c5 100644
---- a/GXRuntime/src/core/cpu_interpreter_float.c
-+++ b/GXRuntime/src/core/cpu_interpreter_float.c
-@@ -1,6 +1,73 @@
-+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
-+#define _CRT_SECURE_NO_WARNINGS
-+#endif
- #include "cpu_interpreter_private.h"
-+#include <stdlib.h>
- #include <string.h>
- 
-+/* Hot paths of the multiply-add family.
-+ *
-+ * Every ps_madd/ps_madds0/ps_madds1/fmadd(s) goes through a fused multiply-add,
-+ * and the recompiled module is built for baseline x86-64, so fma() is a call
-+ * into the CRT, and the out-of-line ni_madd_msub around it had to save seven
-+ * XMM registers per call. Each instruction below is written once as an
-+ * always-inline body and compiled twice: for CPUs with FMA3 (target "fma",
-+ * where fma() becomes vfmadd) and generically (fma() stays the CRT call).
-+ * CPUID picks one on first use. Both compute the same correctly rounded
-+ * fused multiply-add under the same MXCSR, so results and FPSCR updates are
-+ * bit-identical; the generic path is the previous code. GXRUNTIME_NO_FMA=1
-+ * forces the generic path (for comparison runs). */
-+#if defined(_MSC_VER)
-+#define GX_FP_INLINE __forceinline
-+#elif defined(__GNUC__) || defined(__clang__)
-+#define GX_FP_INLINE inline __attribute__((always_inline))
-+#else
-+#define GX_FP_INLINE inline
-+#endif
-+
-+#if defined(_MSC_VER) && !defined(__clang__)
-+#define GX_FP_COLD __declspec(noinline)
-+#elif defined(__GNUC__) || defined(__clang__)
-+#define GX_FP_COLD __attribute__((noinline, cold))
-+#else
-+#define GX_FP_COLD
-+#endif
-+
-+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
-+#define GX_FMA_DISPATCH 1
-+#define GX_TARGET_FMA __attribute__((target("fma"), noinline))
-+#define GX_GENERIC __attribute__((noinline))
-+
-+/* 0: not checked yet, 1: generic, 2: FMA3. Set once when the library loads
-+ * (constructor below); until then the generic path runs, which is always
-+ * correct. */
-+static int g_gx_fma_state;
-+
-+__attribute__((constructor)) static void gx_detect_fma(void) {
-+    unsigned eax, ebx, ecx, edx;
-+    int state = 1;
-+    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1u), "c"(0u));
-+    /* FMA (bit 12), OSXSAVE (bit 27), AVX (bit 28): VEX code needs all three,
-+     * and the OS must save the XMM/YMM state (XCR0 bits 1 and 2). */
-+    const unsigned need = (1u << 12) | (1u << 27) | (1u << 28);
-+    if ((ecx & need) == need) {
-+        unsigned xcr0_lo, xcr0_hi;
-+        __asm__ __volatile__("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0u));
-+        (void)xcr0_hi;
-+        if ((xcr0_lo & 6u) == 6u)
-+            state = 2;
-+    }
-+    const char* force_generic = getenv("GXRUNTIME_NO_FMA");
-+    if (force_generic && force_generic[0] && force_generic[0] != '0')
-+        state = 1;
-+    g_gx_fma_state = state;
-+}
-+
-+static GX_FP_INLINE bool gx_host_fma(void) {
-+    return g_gx_fma_state == 2;
-+}
-+#endif
-+
- f64 ppc_approx_rsqrt(f64 value) {
-     u64 bits = f64_bits(value);
-     u64 mantissa = bits & 0x000FFFFFFFFFFFFFull;
-@@ -176,6 +243,51 @@ void set_fprf(CPUState* cpu, u32 value) {
-     cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | ((value & 0x1Fu) << 12);
- }
- 
-+/* leading_zeroes_u64 for a non-zero value, in one instruction. */
-+static GX_FP_INLINE unsigned leading_zeroes_u64_i(u64 value) {
-+#if defined(__GNUC__) || defined(__clang__)
-+    return (unsigned)__builtin_clzll(value);
-+#else
-+    unsigned long index;
-+    _BitScanReverse64(&index, value);
-+    return 63u - (unsigned)index;
-+#endif
-+}
-+
-+static GX_FP_INLINE void clear_fifr_i(CPUState* cpu) {
-+    cpu->fpscr &= ~(FPSCR_FI_BIT | FPSCR_FR_BIT);
-+}
-+
-+/* Same as classify_f32/classify_f64/set_fprf, inlined into the FMA bodies. */
-+static GX_FP_INLINE u32 classify_f32_i(f32 value) {
-+    u32 bits;
-+    memcpy(&bits, &value, sizeof(bits));
-+    u32 sign = bits >> 31;
-+    u32 exponent = bits & 0x7F800000u;
-+    u32 fraction = bits & 0x007FFFFFu;
-+    if (exponent == 0x7F800000u)
-+        return fraction ? 0x11u : (sign ? 0x09u : 0x05u);
-+    if (exponent == 0)
-+        return fraction ? (sign ? 0x18u : 0x14u) : (sign ? 0x12u : 0x02u);
-+    return sign ? 0x08u : 0x04u;
-+}
-+
-+static GX_FP_INLINE u32 classify_f64_i(f64 value) {
-+    u64 bits = f64_bits(value);
-+    u64 sign = bits >> 63;
-+    u64 exponent = bits & 0x7FF0000000000000ull;
-+    u64 fraction = bits & 0x000FFFFFFFFFFFFFull;
-+    if (exponent == 0x7FF0000000000000ull)
-+        return fraction ? 0x11u : (sign ? 0x09u : 0x05u);
-+    if (exponent == 0)
-+        return fraction ? (sign ? 0x18u : 0x14u) : (sign ? 0x12u : 0x02u);
-+    return sign ? 0x08u : 0x04u;
-+}
-+
-+static GX_FP_INLINE void set_fprf_i(CPUState* cpu, u32 value) {
-+    cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | ((value & 0x1Fu) << 12);
-+}
-+
- bool ppc_fres(CPUState* cpu, f64 value, f64* result) {
-     if (value == 0.0) {
-         set_fp_exception(cpu, 0x04000000u);
-@@ -262,14 +374,25 @@ unsigned leading_zeroes_u64(u64 value) {
-     return count;
- }
- 
--f64 force_25_bit(f64 value) {
-+static GX_FP_INLINE f32 force_single_i(const CPUState* cpu, f64 value) {
-+    if (cpu->fpscr & FPSCR_NI_BIT) {
-+        u64 no_sign = f64_bits(value) & 0x7FFFFFFFFFFFFFFFull;
-+        if (no_sign < 0x3810000000000000ull) {
-+            u32 flushed = (u32)((f64_bits(value) & 0x8000000000000000ull) >> 32);
-+            return f32_value(flushed);
-+        }
-+    }
-+    return (f32)value;
-+}
-+
-+static GX_FP_INLINE f64 force_25_bit_i(f64 value) {
-     u64 bits = f64_bits(value);
-     u64 fraction = bits & 0x000FFFFFFFFFFFFFull;
-     u64 keep_mask = 0xFFFFFFFFF8000000ull;
-     u64 round = 0x0000000008000000ull;
- 
-     if ((bits & 0x7FF0000000000000ull) == 0 && fraction != 0) {
--        unsigned shift = leading_zeroes_u64(fraction) - 11;
-+        unsigned shift = leading_zeroes_u64_i(fraction) - 11;
-         if (shift < 28) {
-             keep_mask = ~((1ull << (27 - shift)) - 1);
-             round >>= shift;
-@@ -283,31 +406,14 @@ f64 force_25_bit(f64 value) {
-     return f64_value(bits);
- }
- 
--bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
--             bool subtract, bool negative, f64* output) {
--    f64 addend = subtract ? -b : b;
--    f64 result;
--
--    if (!single) {
--        result = fma(a, c, addend);
--    } else {
--        f64 rounded_c = force_25_bit(c);
--        result = fma(a, rounded_c, addend);
--        u64 bits = f64_bits(result);
--        if ((bits & 0x000000001FFFFFFFull) == 0x0000000010000000ull) {
--            f64 a_prime = addend - result;
--            f64 b_prime = result + a_prime;
--            f64 error = fma(a, rounded_c, a_prime) + (addend - b_prime);
--            if (error != 0.0) {
--                if ((error > 0.0) == (result > 0.0)) bits++;
--                else bits--;
--                result = f64_value(bits);
--            }
--        }
--        result = (f64)(f32)result;
--    }
-+f64 force_25_bit(f64 value) {
-+    return force_25_bit_i(value);
-+}
- 
--    if (isnan(result)) {
-+/* NaN result of ppc_fma: the propagated or default NaN and the invalid-
-+ * operation exceptions. Returns false when VE suppresses the write. */
-+static GX_FP_COLD bool ppc_fma_nan(CPUState* cpu, f64 a, f64 c, f64 b, f64* io_result) {
-+    f64 result = *io_result;
-         u32 invalid = 0;
-         if (is_snan(a) || is_snan(b) || is_snan(c))
-             invalid |= 0x01000000u;
-@@ -331,30 +437,97 @@ bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
-             if (cpu->fpscr & 0x80u)
-                 return false;
-         }
-+    *io_result = result;
-+    return true;
-+}
-+
-+/* The value part of ppc_fma, up to the NaN check: reads FPSCR[NI] only. */
-+static GX_FP_INLINE f64 ppc_fma_value(const CPUState* cpu, f64 a, f64 c, f64 b, bool single,
-+                                      bool subtract) {
-+    f64 addend = subtract ? -b : b;
-+    f64 result;
-+
-+    if (!single) {
-+        result = fma(a, c, addend);
-+    } else {
-+        f64 rounded_c = force_25_bit_i(c);
-+        result = fma(a, rounded_c, addend);
-+        u64 bits = f64_bits(result);
-+        if ((bits & 0x000000001FFFFFFFull) == 0x0000000010000000ull) {
-+            f64 a_prime = addend - result;
-+            f64 b_prime = result + a_prime;
-+            f64 error = fma(a, rounded_c, a_prime) + (addend - b_prime);
-+            if (error != 0.0) {
-+                if ((error > 0.0) == (result > 0.0)) bits++;
-+                else bits--;
-+                result = f64_value(bits);
-+            }
-+        }
-+        result = (f64)force_single_i(cpu, result);
-+    }
-+    return result;
-+}
-+
-+static GX_FP_INLINE bool ppc_fma_body(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
-+                                      bool subtract, bool negative, f64* output) {
-+    f64 result = ppc_fma_value(cpu, a, c, b, single, subtract);
-+
-+    if (isnan(result)) {
-+        if (!ppc_fma_nan(cpu, a, c, b, &result))
-+            return false;
-     } else if (isinf(a) || isinf(b) || isinf(c)) {
--        clear_fifr(cpu);
-+        clear_fifr_i(cpu);
-     }
- 
-+    if (single && isnan(result))
-+        result = (f64)(f32)result; /* a single keeps 23 fraction bits */
-     if (negative && !isnan(result))
-         result = -result;
--    set_fprf(cpu, single ? classify_f32((f32)result) : classify_f64(result));
-+    set_fprf_i(cpu, single ? classify_f32_i((f32)result) : classify_f64_i(result));
-+    *output = result;
-+    return true;
-+}
-+
-+#if GX_FMA_DISPATCH
-+static GX_GENERIC bool ppc_fma_generic(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
-+                                       bool subtract, bool negative, f64* output) {
-+    return ppc_fma_body(cpu, a, c, b, single, subtract, negative, output);
-+}
-+
-+/* ppc_fma_body without the NaN branch; a NaN result reruns the generic code
-+ * from the unchanged state (the value part has no side effects). */
-+static GX_TARGET_FMA bool ppc_fma_fma3(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
-+                                       bool subtract, bool negative, f64* output) {
-+    f64 result = ppc_fma_value(cpu, a, c, b, single, subtract);
-+    if (isnan(result))
-+        return ppc_fma_generic(cpu, a, c, b, single, subtract, negative, output);
-+    if (isinf(a) || isinf(b) || isinf(c))
-+        clear_fifr_i(cpu);
-+    if (negative)
-+        result = -result;
-+    set_fprf_i(cpu, single ? classify_f32_i((f32)result) : classify_f64_i(result));
-     *output = result;
-     return true;
- }
-+#endif
-+
-+bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
-+             bool subtract, bool negative, f64* output) {
-+#if GX_FMA_DISPATCH
-+    if (gx_host_fma())
-+        return ppc_fma_fma3(cpu, a, c, b, single, subtract, negative, output);
-+    return ppc_fma_generic(cpu, a, c, b, single, subtract, negative, output);
-+#else
-+    return ppc_fma_body(cpu, a, c, b, single, subtract, negative, output);
-+#endif
-+}
- 
- f64 make_quiet(f64 value) {
-     return f64_value(f64_bits(value) | 0x0008000000000000ull);
- }
- 
- f32 force_single(const CPUState* cpu, f64 value) {
--    if (cpu->fpscr & FPSCR_NI_BIT) {
--        u64 no_sign = f64_bits(value) & 0x7FFFFFFFFFFFFFFFull;
--        if (no_sign < 0x3810000000000000ull) {
--            u32 flushed = (u32)((f64_bits(value) & 0x8000000000000000ull) >> 32);
--            return f32_value(flushed);
--        }
--    }
--    return (f32)value;
-+    return force_single_i(cpu, value);
- }
- 
- f64 force_double(const CPUState* cpu, f64 d) {
-@@ -362,7 +535,7 @@ f64 force_double(const CPUState* cpu, f64 d) {
-     return d;
- }
- 
--f64 force_25bit_c(f64 d) {
-+static GX_FP_INLINE f64 force_25bit_c_i(f64 d) {
-     u64 integral = f64_bits(d);
-     u64 exponent = integral & 0x7FF0000000000000ull;
-     u64 fraction = integral & 0x000FFFFFFFFFFFFFull;
-@@ -370,7 +543,7 @@ f64 force_25bit_c(f64 d) {
-     if (exponent == 0 && fraction != 0) {
-         s64 keep_mask = (s64)0xFFFFFFFFF8000000ll;
-         u64 round = 0x8000000u;
--        unsigned shift = leading_zeroes_u64(fraction) - 11u;
-+        unsigned shift = leading_zeroes_u64_i(fraction) - 11u;
-         keep_mask >>= shift;
-         round >>= shift;
-         integral = (integral & (u64)keep_mask) + (integral & round);
-@@ -380,6 +553,10 @@ f64 force_25bit_c(f64 d) {
-     return f64_value(integral);
- }
- 
-+f64 force_25bit_c(f64 d) {
-+    return force_25bit_c_i(d);
-+}
-+
- FPRes ni_add(CPUState* cpu, f64 a, f64 b) {
-     FPRes result = {a + b, 0};
- 
-@@ -475,13 +652,30 @@ FPRes ni_div(CPUState* cpu, f64 a, f64 b) {
-     return result;
- }
- 
--FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
-+/* NaN result of ni_madd_msub (Dolphin's NI_madd_msub NaN handling). */
-+static GX_FP_COLD FPRes ni_madd_msub_nan(CPUState* cpu, f64 a, f64 c, f64 b, FPRes result) {
-+        if (is_snan(a) || is_snan(b) || is_snan(c)) {
-+            result.exception = FPSCR_VXSNAN_BIT;
-+            set_fp_exception(cpu, FPSCR_VXSNAN_BIT);
-+        }
-+        clear_fifr(cpu);
-+        if (isnan(a)) { result.value = make_quiet(a); return result; }
-+        if (isnan(b)) { result.value = make_quiet(b); return result; }
-+        if (isnan(c)) { result.value = make_quiet(c); return result; }
-+        result.exception = isnan(a * c) ? FPSCR_VXIMZ_BIT : FPSCR_VXISI_BIT;
-+        set_fp_exception(cpu, result.exception);
-+        result.value = f64_value(PPC_F64_QNAN_BITS);
-+        return result;
-+}
-+
-+/* The value part of NI_madd_msub: no FPSCR access. */
-+static GX_FP_INLINE f64 ni_madd_msub_value(f64 a, f64 c, f64 b, bool sub, bool single) {
-     FPRes result = {0.0, 0};
- 
-     if (!single) {
-         result.value = fma(a, c, sub ? -b : b);
-     } else {
--        f64 c_round = force_25bit_c(c);
-+        f64 c_round = force_25bit_c_i(c);
-         f64 b_sign = sub ? -b : b;
-         result.value = fma(a, c_round, b_sign);
- 
-@@ -503,26 +697,24 @@ FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
-         }
-     }
- 
--    if (isnan(result.value)) {
--        if (is_snan(a) || is_snan(b) || is_snan(c)) {
--            result.exception = FPSCR_VXSNAN_BIT;
--            set_fp_exception(cpu, FPSCR_VXSNAN_BIT);
--        }
--        clear_fifr(cpu);
--        if (isnan(a)) { result.value = make_quiet(a); return result; }
--        if (isnan(b)) { result.value = make_quiet(b); return result; }
--        if (isnan(c)) { result.value = make_quiet(c); return result; }
--        result.exception = isnan(a * c) ? FPSCR_VXIMZ_BIT : FPSCR_VXISI_BIT;
--        set_fp_exception(cpu, result.exception);
--        result.value = f64_value(PPC_F64_QNAN_BITS);
--        return result;
--    }
-+    return result.value;
-+}
-+
-+static GX_FP_INLINE FPRes ni_madd_msub_i(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
-+    FPRes result = {ni_madd_msub_value(a, c, b, sub, single), 0};
-+
-+    if (isnan(result.value))
-+        return ni_madd_msub_nan(cpu, a, c, b, result);
- 
-     if (isinf(a) || isinf(b) || isinf(c))
--        clear_fifr(cpu);
-+        clear_fifr_i(cpu);
-     return result;
- }
- 
-+FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
-+    return ni_madd_msub_i(cpu, a, c, b, sub, single);
-+}
-+
- bool fp_invalid_gated(const CPUState* cpu, const FPRes* res) {
-     return (cpu->fpscr & FPSCR_VE_BIT) != 0 && (res->exception & FPSCR_VX_ANY_MASK) != 0;
- }
-@@ -765,34 +957,128 @@ void ppc_ps_div_op(CPUState* cpu, u8 d, u8 a, u8 b) {
-     set_fprf(cpu, classify_f32(ps0));
- }
- 
--void ppc_ps_madd_op(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
--                    bool subtract, bool negative) {
--    f32 tmp0 = force_single(
--        cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b], subtract, true).value);
--    f32 tmp1 = force_single(
--        cpu, ni_madd_msub(cpu, cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, true).value);
-+/* The three paired multiply-adds. ps_madds0/1 are ps_madd with frC's ps0 or
-+ * ps1 used for both lanes and no subtract/negate.
-+ *
-+ * ps_madd_body is the previous code, lane by lane. ps_madd_fast is the same
-+ * computation for the case where neither lane's fused result is a NaN: it
-+ * computes both values first, touches no state, and returns false if either
-+ * is a NaN, so the caller can run ps_madd_body from the unchanged state. With
-+ * no NaN, NI_madd_msub's only side effect is clearing FI/FR when an input is
-+ * infinite, and force_single reads only FPSCR[NI], which that leaves alone;
-+ * so doing both clears before both roundings gives the same state. Keeping
-+ * the NaN work out of the fast path leaves it without calls (Win64 would
-+ * otherwise save XMM6-9 on every call). */
-+static GX_FP_INLINE void ps_madd_body(CPUState* cpu, u8 d, f64 a0, f64 c0, f64 b0,
-+                                      f64 a1, f64 c1, f64 b1,
-+                                      bool subtract, bool negative) {
-+    f32 tmp0 = force_single_i(cpu, ni_madd_msub_i(cpu, a0, c0, b0, subtract, true).value);
-+    f32 tmp1 = force_single_i(cpu, ni_madd_msub_i(cpu, a1, c1, b1, subtract, true).value);
-     f32 ps0 = (negative && !isnan(tmp0)) ? -tmp0 : tmp0;
-     f32 ps1 = (negative && !isnan(tmp1)) ? -tmp1 : tmp1;
--    ps_write_both(cpu, d, ps0, ps1);
--    set_fprf(cpu, classify_f32(ps0));
-+    cpu->fpr[d] = (f64)ps0;
-+    cpu->ps1[d] = (f64)ps1;
-+    set_fprf_i(cpu, classify_f32_i(ps0));
-+}
-+
-+static GX_FP_INLINE bool ps_madd_fast(CPUState* cpu, u8 d, f64 a0, f64 c0, f64 b0,
-+                                      f64 a1, f64 c1, f64 b1,
-+                                      bool subtract, bool negative) {
-+    f64 r0 = ni_madd_msub_value(a0, c0, b0, subtract, true);
-+    f64 r1 = ni_madd_msub_value(a1, c1, b1, subtract, true);
-+    if (isnan(r0) || isnan(r1))
-+        return false;
-+    if (isinf(a0) || isinf(b0) || isinf(c0) || isinf(a1) || isinf(b1) || isinf(c1))
-+        clear_fifr_i(cpu);
-+    f32 tmp0 = force_single_i(cpu, r0);
-+    f32 tmp1 = force_single_i(cpu, r1);
-+    f32 ps0 = (negative && !isnan(tmp0)) ? -tmp0 : tmp0;
-+    f32 ps1 = (negative && !isnan(tmp1)) ? -tmp1 : tmp1;
-+    cpu->fpr[d] = (f64)ps0;
-+    cpu->ps1[d] = (f64)ps1;
-+    set_fprf_i(cpu, classify_f32_i(ps0));
-+    return true;
-+}
-+
-+static GX_FP_INLINE void ps_madd_op_body(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
-+                                         bool subtract, bool negative) {
-+    ps_madd_body(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
-+                 cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, negative);
-+}
-+
-+static GX_FP_INLINE void ps_madds0_body(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
-+    ps_madd_body(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
-+                 cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, false);
-+}
-+
-+static GX_FP_INLINE void ps_madds1_body(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
-+    ps_madd_body(cpu, d, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b],
-+                 cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, false);
-+}
-+
-+#if GX_FMA_DISPATCH
-+static GX_GENERIC void ps_madd_op_generic(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
-+                                          bool subtract, bool negative) {
-+    ps_madd_op_body(cpu, d, a, c, b, subtract, negative);
-+}
-+static GX_GENERIC void ps_madds0_generic(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
-+    ps_madds0_body(cpu, d, a, c, b);
-+}
-+static GX_GENERIC void ps_madds1_generic(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
-+    ps_madds1_body(cpu, d, a, c, b);
-+}
-+/* FMA3 variants: the fast path, and the generic code (the previous code) for
-+ * an instruction with a NaN lane. */
-+static GX_TARGET_FMA void ps_madd_op_fma3(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
-+                                          bool subtract, bool negative) {
-+    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
-+                      cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, negative))
-+        ps_madd_op_generic(cpu, d, a, c, b, subtract, negative);
-+}
-+static GX_TARGET_FMA void ps_madds0_fma3(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
-+    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
-+                      cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, false))
-+        ps_madds0_generic(cpu, d, a, c, b);
-+}
-+static GX_TARGET_FMA void ps_madds1_fma3(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
-+    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b],
-+                      cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, false))
-+        ps_madds1_generic(cpu, d, a, c, b);
-+}
-+#endif
-+
-+void ppc_ps_madd_op(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
-+                    bool subtract, bool negative) {
-+#if GX_FMA_DISPATCH
-+    if (gx_host_fma())
-+        ps_madd_op_fma3(cpu, d, a, c, b, subtract, negative);
-+    else
-+        ps_madd_op_generic(cpu, d, a, c, b, subtract, negative);
-+#else
-+    ps_madd_op_body(cpu, d, a, c, b, subtract, negative);
-+#endif
- }
- 
- void ppc_ps_madds0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
--    f32 ps0 = force_single(
--        cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b], false, true).value);
--    f32 ps1 = force_single(
--        cpu, ni_madd_msub(cpu, cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, true).value);
--    ps_write_both(cpu, d, ps0, ps1);
--    set_fprf(cpu, classify_f32(ps0));
-+#if GX_FMA_DISPATCH
-+    if (gx_host_fma())
-+        ps_madds0_fma3(cpu, d, a, c, b);
-+    else
-+        ps_madds0_generic(cpu, d, a, c, b);
-+#else
-+    ps_madds0_body(cpu, d, a, c, b);
-+#endif
- }
- 
- void ppc_ps_madds1(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
--    f32 ps0 = force_single(
--        cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b], false, true).value);
--    f32 ps1 = force_single(
--        cpu, ni_madd_msub(cpu, cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, true).value);
--    ps_write_both(cpu, d, ps0, ps1);
--    set_fprf(cpu, classify_f32(ps0));
-+#if GX_FMA_DISPATCH
-+    if (gx_host_fma())
-+        ps_madds1_fma3(cpu, d, a, c, b);
-+    else
-+        ps_madds1_generic(cpu, d, a, c, b);
-+#else
-+    ps_madds1_body(cpu, d, a, c, b);
-+#endif
- }
- 
- void ppc_ps_sum0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
 diff --git a/Source/Core/Common/DynamicLibrary.cpp b/Source/Core/Common/DynamicLibrary.cpp
 index ca6c17b..3094fff 100644
 --- a/Source/Core/Common/DynamicLibrary.cpp
@@ -3917,19 +3167,6 @@ index dac92e8..dae9e46 100644
 +if(RECOMPCORE_MODULE_MARCH AND NOT MSVC)
 +  target_compile_options(${MODULE_NAME} PRIVATE -march=${RECOMPCORE_MODULE_MARCH})
 +endif()
-diff --git a/module-template/module.exports b/module-template/module.exports
-index 6a4e9ca..2d3e0ff 100644
---- a/module-template/module.exports
-+++ b/module-template/module.exports
-@@ -8,6 +8,8 @@
-        already (GXRuntime marks it visibility("default")); only this version
-        script was hiding it on Linux. */
-     ppc_set_mem_write_journal;
-+    ppc_set_hle_hook;
-+    ppc_set_gather_pipe;
-   local:
-     *;
- };
 diff --git a/Source/Core/VideoBackends/Vulkan/VKSwapChain.cpp b/Source/Core/VideoBackends/Vulkan/VKSwapChain.cpp
 index e4d2100..3bf7c01 100644
 --- a/Source/Core/VideoBackends/Vulkan/VKSwapChain.cpp
@@ -3967,3 +3204,1050 @@ index e4d2100..3bf7c01 100644
    }
  
    // Prefer screen-tearing, if possible, for lowest latency.
+diff --git a/GXRuntime/include/core/cpu.h b/GXRuntime/include/core/cpu.h
+index e242b00..0d64cde 100644
+--- a/GXRuntime/include/core/cpu.h
++++ b/GXRuntime/include/core/cpu.h
+@@ -34,6 +34,12 @@ extern "C" {
+ //   field DolRecomp added to its generated-code CPUState in f0a86be. The
+ //   prefix is shared with generated code, so the field must sit at the same
+ //   offset on both sides; hosts that do not meter guest time may ignore it.
++// - Not part of the CPUState ABI: the write-gather pipe fast path (g_gather_pipe_*, set by
++//   the host with ppc_set_gather_pipe, like ppc_set_hle_hook). When installed, stores to the
++//   pipe page (0xCC008000) append big-endian bytes at `g_gather_pipe_base +
++//   *g_gather_pipe_count` inline and call `g_gather_pipe_burst` as soon as 32 or more bytes
++//   are queued, exactly when the host's own pipe write would have burst. NULL (never
++//   installed) keeps the external_write path, so old hosts and old modules still pair up.
+ #define GXRUNTIME_CPU_ABI_VERSION 4u
+ #define GXRUNTIME_CPU_ABI_DOLRECOMP_PREFIX 1u
+ #define GXRUNTIME_CPU_ABI_EXTERNAL_POINTER_EXTENSION 1u
+@@ -165,15 +171,25 @@ struct CPUState {
+     PPCCacheControl cache_control;
+ };
+ 
++extern u8* g_gather_pipe_base;
++extern u64* g_gather_pipe_count;
++extern void (*g_gather_pipe_burst)(void);
++
+ #include <stdio.h>
+ 
+ typedef void (*PPCMemWriteJournal)(u32 offset, u32 size, void* user);
+ extern PPCMemWriteJournal g_mem_write_journal;
+ extern void* g_mem_write_journal_user;
+ 
++#if defined(__GNUC__) || defined(__clang__)
++#define GXRUNTIME_UNLIKELY(x) __builtin_expect(!!(x), 0)
++#else
++#define GXRUNTIME_UNLIKELY(x) (x)
++#endif
++
+ static GXRUNTIME_ALWAYS_INLINE u8* get_ram_ptr(CPUState* cpu, u32 addr, u32 size, u32* out_offset) {
+     u32 masked_addr = addr & ~0x40000000u;
+-    
++#ifndef GXRUNTIME_GAMECUBE_ONLY
+     // Check MEM2 (EXRAM) first as it is much more common in Wii titles
+     if (cpu->exram) {
+         u32 offset = masked_addr - 0x90000000u;
+@@ -182,7 +198,7 @@ static GXRUNTIME_ALWAYS_INLINE u8* get_ram_ptr(CPUState* cpu, u32 addr, u32 size
+             return cpu->exram + offset;
+         }
+     }
+-    
++#endif
+     // Check MEM1
+     u32 offset = masked_addr - 0x80000000u;
+     if (offset <= cpu->ram_size - size) {
+@@ -193,16 +209,43 @@ static GXRUNTIME_ALWAYS_INLINE u8* get_ram_ptr(CPUState* cpu, u32 addr, u32 size
+     return NULL;
+ }
+ 
++/* Write-gather pipe store (0xCC008000 page). Only reached after get_ram_ptr missed, so
++ * RAM stores pay nothing. Appends the value big-endian like the host's own pipe write and
++ * calls the burst hook once 32 bytes are queued, so FIFO bytes, burst boundaries and the
++ * point at which a burst happens are the same as through external_write. */
++static GXRUNTIME_ALWAYS_INLINE bool gather_pipe_store(CPUState* cpu, u32 addr, u64 value, u32 size) {
++    if ((addr & 0xFFFFF000u) != 0xCC008000u)
++        return false;
++    u64* count = g_gather_pipe_count;
++    if (count == NULL)
++        return false;
++    u64 n = *count;
++    u8* p = g_gather_pipe_base + n;
++    switch (size) {
++    case 1: *p = (u8)value; break;
++    case 2: write_be16(p, (u16)value); break;
++    case 4: write_be32(p, (u32)value); break;
++    default: write_be64(p, value); break;
++    }
++    n += size;
++    *count = n;
++    if (n >= 32u)
++        g_gather_pipe_burst();
++    return true;
++}
++
+ static GXRUNTIME_ALWAYS_INLINE void clear_matching_reservation(CPUState* cpu, u32 addr) {
+-    u32 reserve_addr = cpu->reserve_addr & ~0x40000000u;
+-    u32 store_addr = addr & ~0x40000000u;
+-    if (cpu->reserve_valid && ((reserve_addr ^ store_addr) & ~31u) == 0)
+-        cpu->reserve_valid = false;
++    if (GXRUNTIME_UNLIKELY(cpu->reserve_valid)) {
++        u32 reserve_addr = cpu->reserve_addr & ~0x40000000u;
++        u32 store_addr = addr & ~0x40000000u;
++        if (((reserve_addr ^ store_addr) & ~31u) == 0)
++            cpu->reserve_valid = false;
++    }
+ }
+ 
+ static GXRUNTIME_ALWAYS_INLINE u64 mem_read64(CPUState* cpu, u32 addr) {
+     u8* ptr = get_ram_ptr(cpu, addr, 8, NULL);
+-    if (ptr == NULL) {
++    if (GXRUNTIME_UNLIKELY(ptr == NULL)) {
+         if (cpu->external_read)
+             return cpu->external_read(cpu, addr, 8);
+         return 0;
+@@ -213,20 +256,26 @@ static GXRUNTIME_ALWAYS_INLINE u64 mem_read64(CPUState* cpu, u32 addr) {
+ static GXRUNTIME_ALWAYS_INLINE void mem_write64(CPUState* cpu, u32 addr, u64 value) {
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 8, &offset);
+-    if (ptr == NULL) {
++    if (GXRUNTIME_UNLIKELY(ptr == NULL)) {
++        if (gather_pipe_store(cpu, addr, value, 8))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 8);
+         }
+         return;
+     }
+     clear_matching_reservation(cpu, addr);
+-    if (g_mem_write_journal && offset != (u32)-1) g_mem_write_journal(offset, 8, g_mem_write_journal_user);
++#ifndef GXRUNTIME_NO_MEM_WRITE_JOURNAL
++    if (GXRUNTIME_UNLIKELY(g_mem_write_journal && offset != (u32)-1)) g_mem_write_journal(offset, 8, g_mem_write_journal_user);
++#else
++    (void)offset;
++#endif
+     write_be64(ptr, value);
+ }
+ 
+ static GXRUNTIME_ALWAYS_INLINE u32 mem_read32(CPUState* cpu, u32 addr) {
+     u8* ptr = get_ram_ptr(cpu, addr, 4, NULL);
+-    if (ptr == NULL) {
++    if (GXRUNTIME_UNLIKELY(ptr == NULL)) {
+         if (cpu->external_read)
+             return (u32)cpu->external_read(cpu, addr, 4);
+         return 0;
+@@ -237,20 +286,26 @@ static GXRUNTIME_ALWAYS_INLINE u32 mem_read32(CPUState* cpu, u32 addr) {
+ static GXRUNTIME_ALWAYS_INLINE void mem_write32(CPUState* cpu, u32 addr, u32 value) {
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 4, &offset);
+-    if (ptr == NULL) {
++    if (GXRUNTIME_UNLIKELY(ptr == NULL)) {
++        if (gather_pipe_store(cpu, addr, value, 4))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 4);
+         }
+         return;
+     }
+     clear_matching_reservation(cpu, addr);
+-    if (g_mem_write_journal && offset != (u32)-1) g_mem_write_journal(offset, 4, g_mem_write_journal_user);
++#ifndef GXRUNTIME_NO_MEM_WRITE_JOURNAL
++    if (GXRUNTIME_UNLIKELY(g_mem_write_journal && offset != (u32)-1)) g_mem_write_journal(offset, 4, g_mem_write_journal_user);
++#else
++    (void)offset;
++#endif
+     write_be32(ptr, value);
+ }
+ 
+ static GXRUNTIME_ALWAYS_INLINE u16 mem_read16(CPUState* cpu, u32 addr) {
+     u8* ptr = get_ram_ptr(cpu, addr, 2, NULL);
+-    if (ptr == NULL) {
++    if (GXRUNTIME_UNLIKELY(ptr == NULL)) {
+         if (cpu->external_read)
+             return (u16)cpu->external_read(cpu, addr, 2);
+         return 0;
+@@ -261,20 +316,26 @@ static GXRUNTIME_ALWAYS_INLINE u16 mem_read16(CPUState* cpu, u32 addr) {
+ static GXRUNTIME_ALWAYS_INLINE void mem_write16(CPUState* cpu, u32 addr, u16 value) {
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 2, &offset);
+-    if (ptr == NULL) {
++    if (GXRUNTIME_UNLIKELY(ptr == NULL)) {
++        if (gather_pipe_store(cpu, addr, value, 2))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 2);
+         }
+         return;
+     }
+     clear_matching_reservation(cpu, addr);
+-    if (g_mem_write_journal && offset != (u32)-1) g_mem_write_journal(offset, 2, g_mem_write_journal_user);
++#ifndef GXRUNTIME_NO_MEM_WRITE_JOURNAL
++    if (GXRUNTIME_UNLIKELY(g_mem_write_journal && offset != (u32)-1)) g_mem_write_journal(offset, 2, g_mem_write_journal_user);
++#else
++    (void)offset;
++#endif
+     write_be16(ptr, value);
+ }
+ 
+ static GXRUNTIME_ALWAYS_INLINE u8 mem_read8(CPUState* cpu, u32 addr) {
+     u8* ptr = get_ram_ptr(cpu, addr, 1, NULL);
+-    if (ptr == NULL) {
++    if (GXRUNTIME_UNLIKELY(ptr == NULL)) {
+         if (cpu->external_read)
+             return (u8)cpu->external_read(cpu, addr, 1);
+         return 0;
+@@ -285,18 +346,25 @@ static GXRUNTIME_ALWAYS_INLINE u8 mem_read8(CPUState* cpu, u32 addr) {
+ static GXRUNTIME_ALWAYS_INLINE void mem_write8(CPUState* cpu, u32 addr, u8 value) {
+     u32 offset;
+     u8* ptr = get_ram_ptr(cpu, addr, 1, &offset);
+-    if (ptr == NULL) {
++    if (GXRUNTIME_UNLIKELY(ptr == NULL)) {
++        if (gather_pipe_store(cpu, addr, value, 1))
++            return;
+         if (cpu->external_write) {
+             cpu->external_write(cpu, addr, value, 1);
+         }
+         return;
+     }
+     clear_matching_reservation(cpu, addr);
+-    if (g_mem_write_journal && offset != (u32)-1) g_mem_write_journal(offset, 1, g_mem_write_journal_user);
++#ifndef GXRUNTIME_NO_MEM_WRITE_JOURNAL
++    if (GXRUNTIME_UNLIKELY(g_mem_write_journal && offset != (u32)-1)) g_mem_write_journal(offset, 1, g_mem_write_journal_user);
++#else
++    (void)offset;
++#endif
+     *ptr = value;
+ }
+ 
+ #undef GXRUNTIME_ALWAYS_INLINE
++#undef GXRUNTIME_UNLIKELY
+ 
+ bool cpu_init(CPUState* cpu);
+ void cpu_free(CPUState* cpu);
+@@ -418,35 +486,91 @@ bool ppc_psq_store(CPUState* cpu, u8 frS, u32 ea, bool w, u8 gqr, bool indexed,
+  * StaticRecompCore::Run, on top of ppc_psq_load's own frame.
+  *
+  * Almost all of that is GQR type 0 -- plain IEEE singles, no quantisation and
+- * no scale -- which reduces to two 32-bit accesses and a float conversion.
+- * Quantised types (4..7), an invalid type, and the LSQE illegal-instruction
+- * check all fall through to the out-of-line version, so behaviour is unchanged.
++ * no scale -- which reduces to one 8-byte (or, with W, 4-byte) MEM1 access and
++ * a float conversion per lane. Quantised types (4..7), an invalid type, the
++ * LSQE illegal-instruction check, anything outside MEM1 (or straddling its
++ * end), MEM2 and an armed write journal all go to the out-of-line version,
++ * which does the same thing word by word, so behaviour is unchanged.
+  *
+- * The win is bigger than skipping a call: at every generated site w, gqr_index,
+- * indexed and cia are literals, so inlining lets the compiler fold the LSQE
+- * test and the w branch away per site, which it cannot do across a call. */
+-static inline bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
+-                                       u8 gqr_index, bool indexed, u32 cia) {
++ * Forced inline: at every generated site w, gqr_index, indexed and cia are
++ * literals, so the LSQE test and the w branch fold away per site. Left to the
++ * inliner, the largest chunks kept out-of-line copies (a module profile had
++ * them at ~8% of guest time). */
++#if defined(_MSC_VER)
++#define GXRUNTIME_PSQ_INLINE __forceinline
++#elif defined(__GNUC__) || defined(__clang__)
++#define GXRUNTIME_PSQ_INLINE inline __attribute__((always_inline))
++#else
++#define GXRUNTIME_PSQ_INLINE inline
++#endif
++
++static GXRUNTIME_PSQ_INLINE bool ppc_psq_load_inline(CPUState* cpu, u8 frD, u32 ea, bool w,
++                                                     u8 gqr_index, bool indexed, u32 cia) {
+     const u32 gqr = cpu->gqr[gqr_index & 7u];
+     if (((gqr >> 16) & 7u) == 0u && (indexed || (cpu->hid2 & PPC_HID2_LSQE) != 0u)) {
+-        cpu->fpr[frD] = f64_value(convert_to_double(mem_read32(cpu, ea)));
+-        cpu->ps1[frD] = w ? 1.0 : f64_value(convert_to_double(mem_read32(cpu, ea + 4u)));
+-        return true;
++        const u32 offset = (ea & ~0x40000000u) - 0x80000000u;
++        const u32 size = w ? 4u : 8u;
++        if (
++#ifndef GXRUNTIME_GAMECUBE_ONLY
++            cpu->exram == NULL &&
++#endif
++            offset <= cpu->ram_size - size) {
++            const u8* ptr = cpu->ram + offset;
++            if (w) {
++                cpu->fpr[frD] = f64_value(convert_to_double(read_be32(ptr)));
++                cpu->ps1[frD] = 1.0;
++            } else {
++                const u64 both = read_be64(ptr);
++                cpu->fpr[frD] = f64_value(convert_to_double((u32)(both >> 32)));
++                cpu->ps1[frD] = f64_value(convert_to_double((u32)both));
++            }
++            return true;
++        }
+     }
+     return ppc_psq_load(cpu, frD, ea, w, gqr_index, indexed, cia);
+ }
+ 
+-static inline bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
+-                                        u8 gqr_index, bool indexed, u32 cia) {
++static GXRUNTIME_PSQ_INLINE bool ppc_psq_store_inline(CPUState* cpu, u8 frS, u32 ea, bool w,
++                                                      u8 gqr_index, bool indexed, u32 cia) {
+     const u32 gqr = cpu->gqr[gqr_index & 7u];
+     if ((gqr & 7u) == 0u && (indexed || (cpu->hid2 & PPC_HID2_LSQE) != 0u)) {
+-        mem_write32(cpu, ea, convert_to_single_ftz(f64_bits(cpu->fpr[frS])));
+-        if (!w)
+-            mem_write32(cpu, ea + 4u, convert_to_single_ftz(f64_bits(cpu->ps1[frS])));
+-        return true;
++        const u32 offset = (ea & ~0x40000000u) - 0x80000000u;
++        const u32 size = w ? 4u : 8u;
++        if (
++#ifndef GXRUNTIME_GAMECUBE_ONLY
++            cpu->exram == NULL &&
++#endif
++            offset <= cpu->ram_size - size
++#ifndef GXRUNTIME_NO_MEM_WRITE_JOURNAL
++            && g_mem_write_journal == NULL
++#endif
++        ) {
++            u8* ptr = cpu->ram + offset;
++            const u32 ps0 = convert_to_single_ftz(f64_bits(cpu->fpr[frS]));
++            clear_matching_reservation(cpu, ea);
++            if (w) {
++                write_be32(ptr, ps0);
++            } else {
++                const u32 ps1 = convert_to_single_ftz(f64_bits(cpu->ps1[frS]));
++                clear_matching_reservation(cpu, ea + 4u);
++                write_be64(ptr, ((u64)ps0 << 32) | ps1);
++            }
++            return true;
++        }
++        if (g_gather_pipe_count != NULL && (ea & 0xFFFFF000u) == 0xCC008000u) {
++            /* Same two (or one) 4-byte pipe stores ppc_psq_store would make. */
++            const u32 ps0 = convert_to_single_ftz(f64_bits(cpu->fpr[frS]));
++            mem_write32(cpu, ea, ps0);
++            if (!w) {
++                const u32 ps1 = convert_to_single_ftz(f64_bits(cpu->ps1[frS]));
++                mem_write32(cpu, ea + 4u, ps1);
++            }
++            return true;
++        }
+     }
+     return ppc_psq_store(cpu, frS, ea, w, gqr_index, indexed, cia);
+ }
++#undef GXRUNTIME_PSQ_INLINE
+ u32 ppc_eciwx(CPUState* cpu, u32 ea, u32 cia);
+ void ppc_ecowx(CPUState* cpu, u32 ea, u32 value, u32 cia);
+ void ppc_tlbie(CPUState* cpu, u32 ea, u32 cia);
+diff --git a/GXRuntime/src/core/cpu_interpreter_float.c b/GXRuntime/src/core/cpu_interpreter_float.c
+index a73f961..5bb7b57 100644
+--- a/GXRuntime/src/core/cpu_interpreter_float.c
++++ b/GXRuntime/src/core/cpu_interpreter_float.c
+@@ -1,6 +1,74 @@
++#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
++#define _CRT_SECURE_NO_WARNINGS
++#endif
+ #include "cpu_interpreter_private.h"
++#include <stdlib.h>
+ #include <string.h>
+ 
++/* Hot paths of the multiply-add family.
++ *
++ * Every ps_madd/ps_madds0/ps_madds1/fmadd(s) goes through a fused multiply-add,
++ * and the recompiled module is built for baseline x86-64, so fma() is a call
++ * into the CRT, and the out-of-line ni_madd_msub around it had to save seven
++ * XMM registers per call. Each instruction below is written once as an
++ * always-inline body and compiled twice: for CPUs with FMA3 (target "fma",
++ * where fma() becomes vfmadd) and generically (fma() stays the CRT call).
++ * CPUID picks one on first use. Both compute the same correctly rounded
++ * fused multiply-add under the same MXCSR, so results and FPSCR updates are
++ * bit-identical; the generic path is the previous code. GXRUNTIME_NO_FMA=1
++ * forces the generic path (for comparison runs). */
++#if defined(_MSC_VER)
++#define GX_FP_INLINE __forceinline
++#elif defined(__GNUC__) || defined(__clang__)
++#define GX_FP_INLINE inline __attribute__((always_inline))
++#else
++#define GX_FP_INLINE inline
++#endif
++
++#if defined(_MSC_VER) && !defined(__clang__)
++#define GX_FP_COLD __declspec(noinline)
++#elif defined(__GNUC__) || defined(__clang__)
++#define GX_FP_COLD __attribute__((noinline, cold))
++#else
++#define GX_FP_COLD
++#endif
++
++#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__)) && \
++    !defined(__FMA__)
++#define GX_FMA_DISPATCH 1
++#define GX_TARGET_FMA __attribute__((target("fma"), noinline))
++#define GX_GENERIC __attribute__((noinline))
++
++/* 0: not checked yet, 1: generic, 2: FMA3. Set once when the library loads
++ * (constructor below); until then the generic path runs, which is always
++ * correct. */
++static int g_gx_fma_state;
++
++__attribute__((constructor)) static void gx_detect_fma(void) {
++    unsigned eax, ebx, ecx, edx;
++    int state = 1;
++    __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1u), "c"(0u));
++    /* FMA (bit 12), OSXSAVE (bit 27), AVX (bit 28): VEX code needs all three,
++     * and the OS must save the XMM/YMM state (XCR0 bits 1 and 2). */
++    const unsigned need = (1u << 12) | (1u << 27) | (1u << 28);
++    if ((ecx & need) == need) {
++        unsigned xcr0_lo, xcr0_hi;
++        __asm__ __volatile__("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0u));
++        (void)xcr0_hi;
++        if ((xcr0_lo & 6u) == 6u)
++            state = 2;
++    }
++    const char* force_generic = getenv("GXRUNTIME_NO_FMA");
++    if (force_generic && force_generic[0] && force_generic[0] != '0')
++        state = 1;
++    g_gx_fma_state = state;
++}
++
++static GX_FP_INLINE bool gx_host_fma(void) {
++    return g_gx_fma_state == 2;
++}
++#endif
++
+ f64 ppc_approx_rsqrt(f64 value) {
+     u64 bits = f64_bits(value);
+     u64 mantissa = bits & 0x000FFFFFFFFFFFFFull;
+@@ -176,6 +244,51 @@ void set_fprf(CPUState* cpu, u32 value) {
+     cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | ((value & 0x1Fu) << 12);
+ }
+ 
++/* leading_zeroes_u64 for a non-zero value, in one instruction. */
++static GX_FP_INLINE unsigned leading_zeroes_u64_i(u64 value) {
++#if defined(__GNUC__) || defined(__clang__)
++    return (unsigned)__builtin_clzll(value);
++#else
++    unsigned long index;
++    _BitScanReverse64(&index, value);
++    return 63u - (unsigned)index;
++#endif
++}
++
++static GX_FP_INLINE void clear_fifr_i(CPUState* cpu) {
++    cpu->fpscr &= ~(FPSCR_FI_BIT | FPSCR_FR_BIT);
++}
++
++/* Same as classify_f32/classify_f64/set_fprf, inlined into the FMA bodies. */
++static GX_FP_INLINE u32 classify_f32_i(f32 value) {
++    u32 bits;
++    memcpy(&bits, &value, sizeof(bits));
++    u32 sign = bits >> 31;
++    u32 exponent = bits & 0x7F800000u;
++    u32 fraction = bits & 0x007FFFFFu;
++    if (exponent == 0x7F800000u)
++        return fraction ? 0x11u : (sign ? 0x09u : 0x05u);
++    if (exponent == 0)
++        return fraction ? (sign ? 0x18u : 0x14u) : (sign ? 0x12u : 0x02u);
++    return sign ? 0x08u : 0x04u;
++}
++
++static GX_FP_INLINE u32 classify_f64_i(f64 value) {
++    u64 bits = f64_bits(value);
++    u64 sign = bits >> 63;
++    u64 exponent = bits & 0x7FF0000000000000ull;
++    u64 fraction = bits & 0x000FFFFFFFFFFFFFull;
++    if (exponent == 0x7FF0000000000000ull)
++        return fraction ? 0x11u : (sign ? 0x09u : 0x05u);
++    if (exponent == 0)
++        return fraction ? (sign ? 0x18u : 0x14u) : (sign ? 0x12u : 0x02u);
++    return sign ? 0x08u : 0x04u;
++}
++
++static GX_FP_INLINE void set_fprf_i(CPUState* cpu, u32 value) {
++    cpu->fpscr = (cpu->fpscr & ~(0x1Fu << 12)) | ((value & 0x1Fu) << 12);
++}
++
+ bool ppc_fres(CPUState* cpu, f64 value, f64* result) {
+     if (value == 0.0) {
+         set_fp_exception(cpu, 0x04000000u);
+@@ -262,14 +375,25 @@ unsigned leading_zeroes_u64(u64 value) {
+     return count;
+ }
+ 
+-f64 force_25_bit(f64 value) {
++static GX_FP_INLINE f32 force_single_i(const CPUState* cpu, f64 value) {
++    if (cpu->fpscr & FPSCR_NI_BIT) {
++        u64 no_sign = f64_bits(value) & 0x7FFFFFFFFFFFFFFFull;
++        if (no_sign < 0x3810000000000000ull) {
++            u32 flushed = (u32)((f64_bits(value) & 0x8000000000000000ull) >> 32);
++            return f32_value(flushed);
++        }
++    }
++    return (f32)value;
++}
++
++static GX_FP_INLINE f64 force_25_bit_i(f64 value) {
+     u64 bits = f64_bits(value);
+     u64 fraction = bits & 0x000FFFFFFFFFFFFFull;
+     u64 keep_mask = 0xFFFFFFFFF8000000ull;
+     u64 round = 0x0000000008000000ull;
+ 
+     if ((bits & 0x7FF0000000000000ull) == 0 && fraction != 0) {
+-        unsigned shift = leading_zeroes_u64(fraction) - 11;
++        unsigned shift = leading_zeroes_u64_i(fraction) - 11;
+         if (shift < 28) {
+             keep_mask = ~((1ull << (27 - shift)) - 1);
+             round >>= shift;
+@@ -283,31 +407,14 @@ f64 force_25_bit(f64 value) {
+     return f64_value(bits);
+ }
+ 
+-bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
+-             bool subtract, bool negative, f64* output) {
+-    f64 addend = subtract ? -b : b;
+-    f64 result;
+-
+-    if (!single) {
+-        result = fma(a, c, addend);
+-    } else {
+-        f64 rounded_c = force_25_bit(c);
+-        result = fma(a, rounded_c, addend);
+-        u64 bits = f64_bits(result);
+-        if ((bits & 0x000000001FFFFFFFull) == 0x0000000010000000ull) {
+-            f64 a_prime = addend - result;
+-            f64 b_prime = result + a_prime;
+-            f64 error = fma(a, rounded_c, a_prime) + (addend - b_prime);
+-            if (error != 0.0) {
+-                if ((error > 0.0) == (result > 0.0)) bits++;
+-                else bits--;
+-                result = f64_value(bits);
+-            }
+-        }
+-        result = (f64)(f32)result;
+-    }
++f64 force_25_bit(f64 value) {
++    return force_25_bit_i(value);
++}
+ 
+-    if (isnan(result)) {
++/* NaN result of ppc_fma: the propagated or default NaN and the invalid-
++ * operation exceptions. Returns false when VE suppresses the write. */
++static GX_FP_COLD bool ppc_fma_nan(CPUState* cpu, f64 a, f64 c, f64 b, f64* io_result) {
++    f64 result = *io_result;
+         u32 invalid = 0;
+         if (is_snan(a) || is_snan(b) || is_snan(c))
+             invalid |= 0x01000000u;
+@@ -331,30 +438,97 @@ bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
+             if (cpu->fpscr & 0x80u)
+                 return false;
+         }
++    *io_result = result;
++    return true;
++}
++
++/* The value part of ppc_fma, up to the NaN check: reads FPSCR[NI] only. */
++static GX_FP_INLINE f64 ppc_fma_value(const CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++                                      bool subtract) {
++    f64 addend = subtract ? -b : b;
++    f64 result;
++
++    if (!single) {
++        result = fma(a, c, addend);
++    } else {
++        f64 rounded_c = force_25_bit_i(c);
++        result = fma(a, rounded_c, addend);
++        u64 bits = f64_bits(result);
++        if ((bits & 0x000000001FFFFFFFull) == 0x0000000010000000ull) {
++            f64 a_prime = addend - result;
++            f64 b_prime = result + a_prime;
++            f64 error = fma(a, rounded_c, a_prime) + (addend - b_prime);
++            if (error != 0.0) {
++                if ((error > 0.0) == (result > 0.0)) bits++;
++                else bits--;
++                result = f64_value(bits);
++            }
++        }
++        result = (f64)force_single_i(cpu, result);
++    }
++    return result;
++}
++
++static GX_FP_INLINE bool ppc_fma_body(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++                                      bool subtract, bool negative, f64* output) {
++    f64 result = ppc_fma_value(cpu, a, c, b, single, subtract);
++
++    if (isnan(result)) {
++        if (!ppc_fma_nan(cpu, a, c, b, &result))
++            return false;
+     } else if (isinf(a) || isinf(b) || isinf(c)) {
+-        clear_fifr(cpu);
++        clear_fifr_i(cpu);
+     }
+ 
++    if (single && isnan(result))
++        result = (f64)(f32)result; /* a single keeps 23 fraction bits */
+     if (negative && !isnan(result))
+         result = -result;
+-    set_fprf(cpu, single ? classify_f32((f32)result) : classify_f64(result));
++    set_fprf_i(cpu, single ? classify_f32_i((f32)result) : classify_f64_i(result));
++    *output = result;
++    return true;
++}
++
++#if GX_FMA_DISPATCH
++static GX_GENERIC bool ppc_fma_generic(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++                                       bool subtract, bool negative, f64* output) {
++    return ppc_fma_body(cpu, a, c, b, single, subtract, negative, output);
++}
++
++/* ppc_fma_body without the NaN branch; a NaN result reruns the generic code
++ * from the unchanged state (the value part has no side effects). */
++static GX_TARGET_FMA bool ppc_fma_fma3(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++                                       bool subtract, bool negative, f64* output) {
++    f64 result = ppc_fma_value(cpu, a, c, b, single, subtract);
++    if (isnan(result))
++        return ppc_fma_generic(cpu, a, c, b, single, subtract, negative, output);
++    if (isinf(a) || isinf(b) || isinf(c))
++        clear_fifr_i(cpu);
++    if (negative)
++        result = -result;
++    set_fprf_i(cpu, single ? classify_f32_i((f32)result) : classify_f64_i(result));
+     *output = result;
+     return true;
+ }
++#endif
++
++bool ppc_fma(CPUState* cpu, f64 a, f64 c, f64 b, bool single,
++             bool subtract, bool negative, f64* output) {
++#if GX_FMA_DISPATCH
++    if (gx_host_fma())
++        return ppc_fma_fma3(cpu, a, c, b, single, subtract, negative, output);
++    return ppc_fma_generic(cpu, a, c, b, single, subtract, negative, output);
++#else
++    return ppc_fma_body(cpu, a, c, b, single, subtract, negative, output);
++#endif
++}
+ 
+ f64 make_quiet(f64 value) {
+     return f64_value(f64_bits(value) | 0x0008000000000000ull);
+ }
+ 
+ f32 force_single(const CPUState* cpu, f64 value) {
+-    if (cpu->fpscr & FPSCR_NI_BIT) {
+-        u64 no_sign = f64_bits(value) & 0x7FFFFFFFFFFFFFFFull;
+-        if (no_sign < 0x3810000000000000ull) {
+-            u32 flushed = (u32)((f64_bits(value) & 0x8000000000000000ull) >> 32);
+-            return f32_value(flushed);
+-        }
+-    }
+-    return (f32)value;
++    return force_single_i(cpu, value);
+ }
+ 
+ f64 force_double(const CPUState* cpu, f64 d) {
+@@ -362,7 +536,7 @@ f64 force_double(const CPUState* cpu, f64 d) {
+     return d;
+ }
+ 
+-f64 force_25bit_c(f64 d) {
++static GX_FP_INLINE f64 force_25bit_c_i(f64 d) {
+     u64 integral = f64_bits(d);
+     u64 exponent = integral & 0x7FF0000000000000ull;
+     u64 fraction = integral & 0x000FFFFFFFFFFFFFull;
+@@ -370,7 +544,7 @@ f64 force_25bit_c(f64 d) {
+     if (exponent == 0 && fraction != 0) {
+         s64 keep_mask = (s64)0xFFFFFFFFF8000000ll;
+         u64 round = 0x8000000u;
+-        unsigned shift = leading_zeroes_u64(fraction) - 11u;
++        unsigned shift = leading_zeroes_u64_i(fraction) - 11u;
+         keep_mask >>= shift;
+         round >>= shift;
+         integral = (integral & (u64)keep_mask) + (integral & round);
+@@ -380,6 +554,10 @@ f64 force_25bit_c(f64 d) {
+     return f64_value(integral);
+ }
+ 
++f64 force_25bit_c(f64 d) {
++    return force_25bit_c_i(d);
++}
++
+ FPRes ni_add(CPUState* cpu, f64 a, f64 b) {
+     FPRes result = {a + b, 0};
+ 
+@@ -475,13 +653,30 @@ FPRes ni_div(CPUState* cpu, f64 a, f64 b) {
+     return result;
+ }
+ 
+-FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
++/* NaN result of ni_madd_msub (Dolphin's NI_madd_msub NaN handling). */
++static GX_FP_COLD FPRes ni_madd_msub_nan(CPUState* cpu, f64 a, f64 c, f64 b, FPRes result) {
++        if (is_snan(a) || is_snan(b) || is_snan(c)) {
++            result.exception = FPSCR_VXSNAN_BIT;
++            set_fp_exception(cpu, FPSCR_VXSNAN_BIT);
++        }
++        clear_fifr(cpu);
++        if (isnan(a)) { result.value = make_quiet(a); return result; }
++        if (isnan(b)) { result.value = make_quiet(b); return result; }
++        if (isnan(c)) { result.value = make_quiet(c); return result; }
++        result.exception = isnan(a * c) ? FPSCR_VXIMZ_BIT : FPSCR_VXISI_BIT;
++        set_fp_exception(cpu, result.exception);
++        result.value = f64_value(PPC_F64_QNAN_BITS);
++        return result;
++}
++
++/* The value part of NI_madd_msub: no FPSCR access. */
++static GX_FP_INLINE f64 ni_madd_msub_value(f64 a, f64 c, f64 b, bool sub, bool single) {
+     FPRes result = {0.0, 0};
+ 
+     if (!single) {
+         result.value = fma(a, c, sub ? -b : b);
+     } else {
+-        f64 c_round = force_25bit_c(c);
++        f64 c_round = force_25bit_c_i(c);
+         f64 b_sign = sub ? -b : b;
+         result.value = fma(a, c_round, b_sign);
+ 
+@@ -503,26 +698,24 @@ FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
+         }
+     }
+ 
+-    if (isnan(result.value)) {
+-        if (is_snan(a) || is_snan(b) || is_snan(c)) {
+-            result.exception = FPSCR_VXSNAN_BIT;
+-            set_fp_exception(cpu, FPSCR_VXSNAN_BIT);
+-        }
+-        clear_fifr(cpu);
+-        if (isnan(a)) { result.value = make_quiet(a); return result; }
+-        if (isnan(b)) { result.value = make_quiet(b); return result; }
+-        if (isnan(c)) { result.value = make_quiet(c); return result; }
+-        result.exception = isnan(a * c) ? FPSCR_VXIMZ_BIT : FPSCR_VXISI_BIT;
+-        set_fp_exception(cpu, result.exception);
+-        result.value = f64_value(PPC_F64_QNAN_BITS);
+-        return result;
+-    }
++    return result.value;
++}
++
++static GX_FP_INLINE FPRes ni_madd_msub_i(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
++    FPRes result = {ni_madd_msub_value(a, c, b, sub, single), 0};
++
++    if (isnan(result.value))
++        return ni_madd_msub_nan(cpu, a, c, b, result);
+ 
+     if (isinf(a) || isinf(b) || isinf(c))
+-        clear_fifr(cpu);
++        clear_fifr_i(cpu);
+     return result;
+ }
+ 
++FPRes ni_madd_msub(CPUState* cpu, f64 a, f64 c, f64 b, bool sub, bool single) {
++    return ni_madd_msub_i(cpu, a, c, b, sub, single);
++}
++
+ bool fp_invalid_gated(const CPUState* cpu, const FPRes* res) {
+     return (cpu->fpscr & FPSCR_VE_BIT) != 0 && (res->exception & FPSCR_VX_ANY_MASK) != 0;
+ }
+@@ -765,34 +958,145 @@ void ppc_ps_div_op(CPUState* cpu, u8 d, u8 a, u8 b) {
+     set_fprf(cpu, classify_f32(ps0));
+ }
+ 
+-void ppc_ps_madd_op(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
+-                    bool subtract, bool negative) {
+-    f32 tmp0 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b], subtract, true).value);
+-    f32 tmp1 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, true).value);
++/* The three paired multiply-adds. ps_madds0/1 are ps_madd with frC's ps0 or
++ * ps1 used for both lanes and no subtract/negate.
++ *
++ * ps_madd_body is the previous code, lane by lane. ps_madd_fast is the same
++ * computation for the case where neither lane's fused result is a NaN: it
++ * computes both values first, touches no state, and returns false if either
++ * is a NaN, so the caller can run ps_madd_body from the unchanged state. With
++ * no NaN, NI_madd_msub's only side effect is clearing FI/FR when an input is
++ * infinite, and force_single reads only FPSCR[NI], which that leaves alone;
++ * so doing both clears before both roundings gives the same state. Keeping
++ * the NaN work out of the fast path leaves it without calls (Win64 would
++ * otherwise save XMM6-9 on every call). */
++static GX_FP_INLINE void ps_madd_body(CPUState* cpu, u8 d, f64 a0, f64 c0, f64 b0,
++                                      f64 a1, f64 c1, f64 b1,
++                                      bool subtract, bool negative) {
++    f32 tmp0 = force_single_i(cpu, ni_madd_msub_i(cpu, a0, c0, b0, subtract, true).value);
++    f32 tmp1 = force_single_i(cpu, ni_madd_msub_i(cpu, a1, c1, b1, subtract, true).value);
+     f32 ps0 = (negative && !isnan(tmp0)) ? -tmp0 : tmp0;
+     f32 ps1 = (negative && !isnan(tmp1)) ? -tmp1 : tmp1;
+-    ps_write_both(cpu, d, ps0, ps1);
+-    set_fprf(cpu, classify_f32(ps0));
++    cpu->fpr[d] = (f64)ps0;
++    cpu->ps1[d] = (f64)ps1;
++    set_fprf_i(cpu, classify_f32_i(ps0));
++}
++
++static GX_FP_INLINE bool ps_madd_fast(CPUState* cpu, u8 d, f64 a0, f64 c0, f64 b0,
++                                      f64 a1, f64 c1, f64 b1,
++                                      bool subtract, bool negative) {
++    f64 r0 = ni_madd_msub_value(a0, c0, b0, subtract, true);
++    f64 r1 = ni_madd_msub_value(a1, c1, b1, subtract, true);
++    if (isnan(r0) || isnan(r1))
++        return false;
++    if (isinf(a0) || isinf(b0) || isinf(c0) || isinf(a1) || isinf(b1) || isinf(c1))
++        clear_fifr_i(cpu);
++    f32 tmp0 = force_single_i(cpu, r0);
++    f32 tmp1 = force_single_i(cpu, r1);
++    f32 ps0 = (negative && !isnan(tmp0)) ? -tmp0 : tmp0;
++    f32 ps1 = (negative && !isnan(tmp1)) ? -tmp1 : tmp1;
++    cpu->fpr[d] = (f64)ps0;
++    cpu->ps1[d] = (f64)ps1;
++    set_fprf_i(cpu, classify_f32_i(ps0));
++    return true;
++}
++
++static GX_FP_INLINE void ps_madd_op_body(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
++                                         bool subtract, bool negative) {
++    ps_madd_body(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                 cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, negative);
++}
++
++static GX_FP_INLINE void ps_madds0_body(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madd_body(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                 cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, false);
++}
++
++static GX_FP_INLINE void ps_madds1_body(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madd_body(cpu, d, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b],
++                 cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, false);
++}
++
++#if GX_FMA_DISPATCH
++static GX_GENERIC void ps_madd_op_generic(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
++                                          bool subtract, bool negative) {
++    ps_madd_op_body(cpu, d, a, c, b, subtract, negative);
++}
++static GX_GENERIC void ps_madds0_generic(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madds0_body(cpu, d, a, c, b);
++}
++static GX_GENERIC void ps_madds1_generic(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madds1_body(cpu, d, a, c, b);
++}
++/* FMA3 variants: the fast path, and the generic code (the previous code) for
++ * an instruction with a NaN lane. */
++static GX_TARGET_FMA void ps_madd_op_fma3(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
++                                          bool subtract, bool negative) {
++    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                      cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, negative))
++        ps_madd_op_generic(cpu, d, a, c, b, subtract, negative);
++}
++static GX_TARGET_FMA void ps_madds0_fma3(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                      cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, false))
++        ps_madds0_generic(cpu, d, a, c, b);
++}
++static GX_TARGET_FMA void ps_madds1_fma3(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b],
++                      cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, false))
++        ps_madds1_generic(cpu, d, a, c, b);
++}
++#endif
++
++static GX_FP_COLD void ps_madd_op_cold(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
++                                       bool subtract, bool negative) {
++    ps_madd_op_body(cpu, d, a, c, b, subtract, negative);
++}
++static GX_FP_COLD void ps_madds0_cold(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madds0_body(cpu, d, a, c, b);
++}
++static GX_FP_COLD void ps_madds1_cold(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
++    ps_madds1_body(cpu, d, a, c, b);
++}
++
++void ppc_ps_madd_op(CPUState* cpu, u8 d, u8 a, u8 c, u8 b,
++                    bool subtract, bool negative) {
++#if GX_FMA_DISPATCH
++    if (gx_host_fma())
++        ps_madd_op_fma3(cpu, d, a, c, b, subtract, negative);
++    else
++        ps_madd_op_generic(cpu, d, a, c, b, subtract, negative);
++#else
++    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                      cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], subtract, negative))
++        ps_madd_op_cold(cpu, d, a, c, b, subtract, negative);
++#endif
+ }
+ 
+ void ppc_ps_madds0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+-    f32 ps0 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b], false, true).value);
+-    f32 ps1 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, true).value);
+-    ps_write_both(cpu, d, ps0, ps1);
+-    set_fprf(cpu, classify_f32(ps0));
++#if GX_FMA_DISPATCH
++    if (gx_host_fma())
++        ps_madds0_fma3(cpu, d, a, c, b);
++    else
++        ps_madds0_generic(cpu, d, a, c, b);
++#else
++    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->fpr[c], cpu->fpr[b],
++                      cpu->ps1[a], cpu->fpr[c], cpu->ps1[b], false, false))
++        ps_madds0_cold(cpu, d, a, c, b);
++#endif
+ }
+ 
+ void ppc_ps_madds1(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+-    f32 ps0 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b], false, true).value);
+-    f32 ps1 = force_single(
+-        cpu, ni_madd_msub(cpu, cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, true).value);
+-    ps_write_both(cpu, d, ps0, ps1);
+-    set_fprf(cpu, classify_f32(ps0));
++#if GX_FMA_DISPATCH
++    if (gx_host_fma())
++        ps_madds1_fma3(cpu, d, a, c, b);
++    else
++        ps_madds1_generic(cpu, d, a, c, b);
++#else
++    if (!ps_madd_fast(cpu, d, cpu->fpr[a], cpu->ps1[c], cpu->fpr[b],
++                      cpu->ps1[a], cpu->ps1[c], cpu->ps1[b], false, false))
++        ps_madds1_cold(cpu, d, a, c, b);
++#endif
+ }
+ 
+ void ppc_ps_sum0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
+diff --git a/module-template/module.exports b/module-template/module.exports
+index 6a4e9ca..6912bc4 100644
+--- a/module-template/module.exports
++++ b/module-template/module.exports
+@@ -8,6 +8,9 @@
+        already (GXRuntime marks it visibility("default")); only this version
+        script was hiding it on Linux. */
+     ppc_set_mem_write_journal;
++    ppc_set_hle_hook;
++    ppc_set_gather_pipe;
++    ppc_set_fast_dispatch;
+   local:
+     *;
+ };
+diff --git a/module-template/module_export.c b/module-template/module_export.c
+index 04bce0b..6cca442 100644
+--- a/module-template/module_export.c
++++ b/module-template/module_export.c
+@@ -76,9 +76,100 @@ void dolrecomp_indirect_dispatch(CPUState* ctx, u32 address)
+     (void)selected_dispatch(ctx, address);
+ }
+ 
++#include "module_tables.inc"
++
++#if defined(_WIN32)
++#define RECOMP_MODULE_EXPORT __declspec(dllexport)
++#elif defined(__GNUC__) || defined(__clang__)
++#define RECOMP_MODULE_EXPORT __attribute__((visibility("default")))
++#else
++#define RECOMP_MODULE_EXPORT
++#endif
++
++static const u8* g_fast_chunk_state = NULL;
++static u32 g_stop_pcs[4] = {0, 0, 0, 0};
++static u32 g_granule_base = 0;
++static u32 g_granule_count = 0;
++static u16 g_granules[8192];
++static DolRecompFunction g_chunk_fns[MODULE_CHUNK_RANGE_COUNT];
++
++RECOMP_MODULE_EXPORT void ppc_set_fast_dispatch(const u8* chunk_state, u32 num_chunks,
++                                                const u32* stop_pcs, u32 num_stop_pcs)
++{
++    g_fast_chunk_state = NULL;
++    g_granule_count = 0;
++    g_stop_pcs[0] = g_stop_pcs[1] = g_stop_pcs[2] = g_stop_pcs[3] = 0;
++    if (!chunk_state || num_chunks != MODULE_CHUNK_RANGE_COUNT || num_chunks == 0)
++        return;
++    for (u32 i = 0; i < num_stop_pcs && i < 4u; ++i)
++        g_stop_pcs[i] = stop_pcs[i];
++    u32 min_start = s_chunk_ranges[0].start;
++    u32 max_end = s_chunk_ranges[0].end;
++    for (u32 i = 1; i < num_chunks; ++i) {
++        if (s_chunk_ranges[i].start < min_start) min_start = s_chunk_ranges[i].start;
++        if (s_chunk_ranges[i].end > max_end) max_end = s_chunk_ranges[i].end;
++    }
++    const u32 base = min_start & ~0xFFFu;
++    const u32 count = ((max_end - 1u) >> 12) - (base >> 12) + 1u;
++    if (count == 0 || count > (u32)(sizeof(g_granules) / sizeof(g_granules[0])))
++        return;
++    for (u32 g = 0; g < count; ++g)
++        g_granules[g] = 0xFFFFu;
++    for (u32 i = 0; i < num_chunks; ++i) {
++        g_chunk_fns[i] = NULL;
++        if (s_chunk_ranges[i].start >= s_chunk_ranges[i].end)
++            continue;
++#if defined(DOLRECOMP_MODULE_HAVE_X86_64_V3)
++        g_chunk_fns[i] = host_has_x86_64_v3()
++            ? dolrecomp_find_original__x86_64_v3(s_chunk_ranges[i].start)
++            : dolrecomp_find_original(s_chunk_ranges[i].start);
++#else
++        g_chunk_fns[i] = dolrecomp_find_original(s_chunk_ranges[i].start);
++#endif
++        u32 g0 = (s_chunk_ranges[i].start - base) >> 12;
++        u32 g1 = (s_chunk_ranges[i].end - 1u - base) >> 12;
++        for (u32 g = g0; g <= g1 && g < count; ++g)
++            if (g_granules[g] == 0xFFFFu)
++                g_granules[g] = (u16)i;
++    }
++    g_granule_base = base;
++    g_granule_count = count;
++    g_fast_chunk_state = chunk_state;
++}
++
+ static int chassis_dispatch(CPUState* ctx, u32 address)
+ {
+-    return selected_dispatch(ctx, address);
++    int ok = selected_dispatch(ctx, address);
++    if (!ok || !g_fast_chunk_state || ctx->host_call != NULL)
++        return ok;
++    const u8* states = g_fast_chunk_state;
++    const u32 base = g_granule_base;
++    const u32 gcount = g_granule_count;
++    const u32 s0 = g_stop_pcs[0], s1 = g_stop_pcs[1], s2 = g_stop_pcs[2], s3 = g_stop_pcs[3];
++    while (ctx->downcount > ctx->cycle_budget && ctx->exception == 0) {
++        const u32 pc = ctx->pc;
++        if (pc == s0 || pc == s1 || pc == s2 || pc == s3)
++            break;
++        const u32 g = (pc - base) >> 12;
++        if (g >= gcount)
++            break;
++        u16 idx = g_granules[g];
++        if (idx == 0xFFFFu)
++            break;
++        if (pc >= s_chunk_ranges[idx].end) {
++            if (++idx >= MODULE_CHUNK_RANGE_COUNT)
++                break;
++        }
++        if (pc < s_chunk_ranges[idx].start || pc >= s_chunk_ranges[idx].end)
++            break;
++        if (states[idx] != 1u)
++            break;
++        DolRecompFunction fn = g_chunk_fns[idx];
++        if (!fn)
++            break;
++        fn(ctx);
++    }
++    return 1;
+ }
+ 
+ static void chassis_on_state_loaded(CPUState* ctx)
+@@ -87,8 +178,6 @@ static void chassis_on_state_loaded(CPUState* ctx)
+     ppc_fpscr_updated(ctx);
+ }
+ 
+-#include "module_tables.inc"
+-
+ static const StaticRecompModuleDesc s_desc = {
+     STATICRECOMP_ABI_VERSION,
+     GXRUNTIME_CPU_ABI_VERSION,
+@@ -106,14 +195,6 @@ static const StaticRecompModuleDesc s_desc = {
+     s_chunk_hashes,
+ };
+ 
+-#if defined(_WIN32)
+-#define RECOMP_MODULE_EXPORT __declspec(dllexport)
+-#elif defined(__GNUC__) || defined(__clang__)
+-#define RECOMP_MODULE_EXPORT __attribute__((visibility("default")))
+-#else
+-#define RECOMP_MODULE_EXPORT
+-#endif
+-
+ RECOMP_MODULE_EXPORT const StaticRecompModuleDesc* staticrecomp_get_module(void)
+ {
+     return &s_desc;

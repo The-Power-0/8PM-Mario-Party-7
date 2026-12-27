@@ -287,7 +287,7 @@ void Core::SetLocalBudget(u64 limit) {
     if (!m_events.empty() && m_events.front().when < horizon)
       horizon = m_events.front().when;
     if (horizon > m_cycles)
-      budget = -static_cast<s64>(std::min<u64>(horizon - m_cycles, u64{1} << 62));
+      budget = -static_cast<s64>(std::min<u64>(horizon - m_cycles, 4096ull));
   }
   m_cpu.cycle_budget = budget;
   m_budget_base = budget;
@@ -1351,6 +1351,17 @@ int Core::Run(const RunOptions &options) {
   t_guest_thread = true;
   if (const char *off = std::getenv("GP7_NO_LOCAL_JUMPS"); off && *off && *off != '0')
     m_local_jumps = false;
+  if (void *sym = m_library.GetSymbolAddress("ppc_set_fast_dispatch")) {
+    using SetFastDispatch = void (*)(const u8 *, u32, const u32 *, u32);
+    const u32 stop_pcs[3] = {
+        idle_pc,
+        poll_skip ? get_drive_status_pc : 0u,
+        poll_skip ? block_status_pc : 0u,
+    };
+    reinterpret_cast<SetFastDispatch>(sym)(
+        m_local_jumps ? m_chunk_state.data() : nullptr,
+        static_cast<u32>(m_chunk_state.size()), stop_pcs, 3u);
+  }
   while (!m_stop && m_cycles < limit) {
     if (m_state_action) [[unlikely]] {
       m_state_action = false;
@@ -1418,8 +1429,12 @@ int Core::Run(const RunOptions &options) {
     if ((!m_events.empty() && m_events.front().when <= m_cycles) ||
         m_has_posted.load(std::memory_order_acquire))
       RunDueEvents();
-    if ((m_dispatches & 0xFFFF) == 0)
+    if ((m_dispatches & 0xFFF) == 0)
       Watchdog();
+  }
+  if (void *sym = m_library.GetSymbolAddress("ppc_set_fast_dispatch")) {
+    using SetFastDispatch = void (*)(const u8 *, u32, const u32 *, u32);
+    reinterpret_cast<SetFastDispatch>(sym)(nullptr, 0u, nullptr, 0u);
   }
   if (m_cycles >= limit)
     std::fprintf(stderr, "[native] stopped at the time limit, %.2f s\n",
