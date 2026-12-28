@@ -2570,7 +2570,8 @@ int FinishSetup(const fs::path& exe_dir, const fs::path& data_dir, const fs::pat
     if (!options.skip_recomp)
     {
       native_main = BuildMainModule(exe_dir, data_dir, game_dir,
-                                    "mp7-zig-0.14.0-O2-native-v4-fastdispatch " + tool_stamp + " dol=" +
+                                    "mp7-zig-0.14.0-O2-native-v5-psmtx template=" MP7_MODULE_TEMPLATE_HASH " " +
+                                        tool_stamp + " dol=" +
                                         mp7::Sha1OfFile(game_dir / "sys" / "main.dol"),
                                     workers);
     }

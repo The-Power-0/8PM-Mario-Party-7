@@ -4122,14 +4122,15 @@ index 6a4e9ca..6912bc4 100644
      *;
  };
 diff --git a/module-template/module_export.c b/module-template/module_export.c
-index 04bce0b..6cca442 100644
+index 04bce0b..15ad6f5 100644
 --- a/module-template/module_export.c
 +++ b/module-template/module_export.c
-@@ -76,9 +76,100 @@ void dolrecomp_indirect_dispatch(CPUState* ctx, u32 address)
+@@ -76,9 +76,108 @@ void dolrecomp_indirect_dispatch(CPUState* ctx, u32 address)
      (void)selected_dispatch(ctx, address);
  }
  
 +#include "module_tables.inc"
++#include "psmtx_fast.h"
 +
 +#if defined(_WIN32)
 +#define RECOMP_MODULE_EXPORT __declspec(dllexport)
@@ -4185,6 +4186,7 @@ index 04bce0b..6cca442 100644
 +            if (g_granules[g] == 0xFFFFu)
 +                g_granules[g] = (u16)i;
 +    }
++    fast_math_init();
 +    g_granule_base = base;
 +    g_granule_count = count;
 +    g_fast_chunk_state = chunk_state;
@@ -4193,7 +4195,11 @@ index 04bce0b..6cca442 100644
  static int chassis_dispatch(CPUState* ctx, u32 address)
  {
 -    return selected_dispatch(ctx, address);
-+    int ok = selected_dispatch(ctx, address);
++    // The host has verified the chunk of `address`. Only with fast dispatch on, so that
++    // lockstep and single dispatches keep running the recompiled code.
++    int ok = (g_fast_chunk_state && ctx->host_call == NULL && ctx->pc == address &&
++              ctx->exception == 0 && FAST_MATH_CALL(ctx, address)) ||
++        selected_dispatch(ctx, address);
 +    if (!ok || !g_fast_chunk_state || ctx->host_call != NULL)
 +        return ok;
 +    const u8* states = g_fast_chunk_state;
@@ -4218,6 +4224,8 @@ index 04bce0b..6cca442 100644
 +            break;
 +        if (states[idx] != 1u)
 +            break;
++        if (FAST_MATH_CALL(ctx, pc))
++            continue;
 +        DolRecompFunction fn = g_chunk_fns[idx];
 +        if (!fn)
 +            break;
@@ -4227,7 +4235,7 @@ index 04bce0b..6cca442 100644
  }
  
  static void chassis_on_state_loaded(CPUState* ctx)
-@@ -87,8 +178,6 @@ static void chassis_on_state_loaded(CPUState* ctx)
+@@ -87,8 +186,6 @@ static void chassis_on_state_loaded(CPUState* ctx)
      ppc_fpscr_updated(ctx);
  }
  
@@ -4236,7 +4244,7 @@ index 04bce0b..6cca442 100644
  static const StaticRecompModuleDesc s_desc = {
      STATICRECOMP_ABI_VERSION,
      GXRUNTIME_CPU_ABI_VERSION,
-@@ -106,14 +195,6 @@ static const StaticRecompModuleDesc s_desc = {
+@@ -106,14 +203,6 @@ static const StaticRecompModuleDesc s_desc = {
      s_chunk_hashes,
  };
  
@@ -4251,3 +4259,1199 @@ index 04bce0b..6cca442 100644
  RECOMP_MODULE_EXPORT const StaticRecompModuleDesc* staticrecomp_get_module(void)
  {
      return &s_desc;
+diff --git a/module-template/psmtx_fast.h b/module-template/psmtx_fast.h
+new file mode 100644
+index 0000000..0613650
+--- /dev/null
++++ b/module-template/psmtx_fast.h
+@@ -0,0 +1,1190 @@
++// Native versions of the console library's matrix and vector functions (PSMTX*, PSVEC*)
++// for the main module of Mario Party 7. Included by module_export.c.
++//
++// Every function here leaves the whole CPUState and memory exactly as the recompiled
++// function does, including the registers the PowerPC ABI calls scratch (f0-f13 with both
++// halves, r4-r6, CR0, CTR), FPSCR and the cycle charge. That is needed: the game has code
++// that reads f0 after such a call, and netplay compares memory between computers of which
++// one may lack what the fast path needs.
++//
++// The recompiled code computes in double and rounds each result to single, flushing
++// results below 2^-126 when FPSCR[NI] is set. Single-precision host arithmetic gives the
++// same bits as long as no input, intermediate or result is subnormal, on the edge of being
++// so, infinite or a NaN. FastCheck collects that while a function runs; when it fails, or
++// a precondition doesn't hold, nothing was written and the recompiled code runs instead.
++//
++// Needs a fused multiply-add on the host and Clang's vector extensions (zig cc has both
++// with -march=native on any CPU since 2013). Without them the table is empty.
++
++#ifndef MODULE_PSMTX_FAST_H
++#define MODULE_PSMTX_FAST_H
++
++#if defined(__clang__) && defined(MODULE_GAME_ID) && \
++    ((defined(__x86_64__) && defined(__FMA__) && defined(__SSE4_1__)) || defined(__aarch64__))
++#define MODULE_HAVE_FAST_MATH 1
++
++#include <stdlib.h>
++#include <string.h>
++
++typedef f32 FV4 __attribute__((vector_size(16)));
++typedef u32 UV4 __attribute__((vector_size(16)));
++typedef u8 BV16 __attribute__((vector_size(16)));
++
++#define FM_INLINE static inline __attribute__((always_inline))
++#define FM_SHUF(a, b, i, j, k, l) __builtin_shufflevector((a), (b), i, j, k, l)
++
++FM_INLINE FV4 fm_fma(FV4 a, FV4 b, FV4 c)
++{
++    return __builtin_elementwise_fma(a, b, c);
++}
++
++// Offsets from PSMTXIdentity. The library is the same code in the three versions of the
++// game, linked at another address.
++enum {
++    FM_MTX_IDENTITY = 0x000,
++    FM_MTX_COPY = 0x02C,
++    FM_MTX_CONCAT = 0x060,
++    FM_MTX_INVERSE = 0x17C,
++    FM_MTX_INV_XPOSE = 0x274,
++    FM_MTX_TRANS = 0x57C,
++    FM_MTX_TRANS_APPLY = 0x5B0,
++    FM_MTX_SCALE = 0x5FC,
++    FM_MTX_SCALE_APPLY = 0x624,
++    FM_MTX_MULT_VEC = 0x978,
++    FM_MTX_MULT_VEC_ARRAY = 0x9CC,
++    FM_MTX_MULT_VEC_SR = 0xA58,
++    FM_MTX_MULT_VEC_ARRAY_SR = 0xAAC,
++    FM_VEC_ADD = 0xD14,
++    FM_VEC_SUBTRACT = 0xD38,
++    FM_VEC_SCALE = 0xD5C,
++    FM_VEC_NORMALIZE = 0xD78,
++    FM_VEC_SQUARE_MAG = 0xDBC,
++    FM_VEC_MAG = 0xDD4,
++    FM_VEC_DOT_PRODUCT = 0xE18,
++    FM_VEC_CROSS_PRODUCT = 0xE38,
++    FM_VEC_SQUARE_DISTANCE = 0x1020,
++    FM_VEC_DISTANCE = 0x1048,
++    FM_MTX_REORDER = 0x16C4,
++    FM_SIZE = 0x16C8,
++};
++
++// Address of PSMTXIdentity while the fast path is on, else an address no code has.
++static u32 g_fast_math_base = 0xFFFFFFFFu;
++// Address of the constants {0.0f, 1.0f} PSMTXConcat loads; it stays in r6.
++static u32 g_fast_math_unit = 0;
++
++static void fast_math_init(void)
++{
++    const char* off = getenv("GP7_NO_FAST_MATH");
++    g_fast_math_base = 0xFFFFFFFFu;
++    if (off && off[0] && off[0] != '0')
++        return;
++    if (strcmp(MODULE_GAME_ID, "GP7E01") == 0) {
++        g_fast_math_base = 0x800A6DF0u;
++        g_fast_math_unit = 0x802F26A8u;
++    } else if (strcmp(MODULE_GAME_ID, "GP7P01") == 0) {
++        g_fast_math_base = 0x800ABD3Cu;
++        g_fast_math_unit = 0x80315468u;
++    } else if (strcmp(MODULE_GAME_ID, "GP7J01") == 0) {
++        g_fast_math_base = 0x800A737Cu;
++        g_fast_math_unit = 0x802F34A8u;
++    }
++}
++
++// ---- Range check of the values
++
++typedef struct {
++    UV4 low;   // min of |bits| - 1, where zero wraps to the maximum
++    UV4 high;  // max of |bits|
++} FastCheck;
++
++FM_INLINE void fm_small(FastCheck* check, FV4 v)
++{
++    check->low = __builtin_elementwise_min(check->low, ((UV4)v & 0x7FFFFFFFu) - 1u);
++}
++
++// For a result: an infinity or NaN anywhere before it is still one here.
++FM_INLINE void fm_result(FastCheck* check, FV4 v)
++{
++    const UV4 magnitude = (UV4)v & 0x7FFFFFFFu;
++    check->low = __builtin_elementwise_min(check->low, magnitude - 1u);
++    check->high = __builtin_elementwise_max(check->high, magnitude);
++}
++
++FM_INLINE FastCheck fm_check_start(void)
++{
++    const FastCheck check = {{~0u, ~0u, ~0u, ~0u}, {0u, 0u, 0u, 0u}};
++    return check;
++}
++
++// Every value was zero or at least 2^-125 in magnitude, and every result finite.
++FM_INLINE bool fm_ok(const FastCheck* check)
++{
++    return __builtin_reduce_min(check->low) >= 0x00FFFFFFu &&
++           __builtin_reduce_max(check->high) < 0x7F800000u;
++}
++
++FM_INLINE FV4 fm_splat(f32 v)
++{
++    return (FV4){v, v, v, v};
++}
++
++// ---- Guest memory
++
++FM_INLINE u8* fm_ptr(CPUState* ctx, u32 address, u32 size)
++{
++    const u32 offset = (address & ~0x40000000u) - 0x80000000u;
++    if ((address & 3u) != 0 || offset > ctx->ram_size - size)
++        return NULL;
++    return ctx->ram + offset;
++}
++
++FM_INLINE FV4 fm_load4(const u8* p)
++{
++    BV16 v;
++    memcpy(&v, p, 16);
++    return (FV4)__builtin_shufflevector(v, v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
++}
++
++// Three values; the fourth lane is zero.
++FM_INLINE FV4 fm_load3(const u8* p)
++{
++    BV16 v = {0};
++    memcpy(&v, p, 12);
++    return (FV4)__builtin_shufflevector(v, v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
++}
++
++FM_INLINE void fm_store4(u8* p, FV4 value)
++{
++    const BV16 v = (BV16)value;
++    const BV16 swapped =
++        __builtin_shufflevector(v, v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
++    memcpy(p, &swapped, 16);
++}
++
++FM_INLINE void fm_store3(u8* p, FV4 value)
++{
++    const BV16 v = (BV16)value;
++    const BV16 swapped =
++        __builtin_shufflevector(v, v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
++    memcpy(p, &swapped, 12);
++}
++
++// Several functions store a part before they load the rest. That matters only when the
++// ranges overlap without being the same.
++FM_INLINE bool fm_same_or_apart(const u8* a, const u8* b, u32 size)
++{
++    return a == b || a + size <= b || b + size <= a;
++}
++
++FM_INLINE bool fm_apart(const u8* a, u32 a_size, const u8* b, u32 b_size)
++{
++    return a + a_size <= b || b + b_size <= a;
++}
++
++// A float argument, unless it isn't exactly a single.
++FM_INLINE bool fm_arg(FastCheck* check, f64 value, f32* out)
++{
++    const f32 single = (f32)value;
++    *out = single;
++    fm_result(check, fm_splat(single));
++    return (f64)single == value;
++}
++
++// ---- Registers a function leaves behind
++
++typedef f64 DV2 __attribute__((vector_size(16)));
++
++// f<reg> = the pair (a, b)
++FM_INLINE void fm_set(CPUState* ctx, u32 reg, f32 a, f32 b)
++{
++    ctx->fpr[reg] = (f64)a;
++    ctx->ps1[reg] = (f64)b;
++}
++
++// f<reg> = lanes i and j of v
++#define FM_SET(ctx, reg, v, i, j)                                                      \
++    do {                                                                               \
++        const DV2 pair_ = __builtin_convertvector(__builtin_shufflevector((v), (v), i, j), DV2); \
++        (ctx)->fpr[reg] = pair_[0];                                                    \
++        (ctx)->ps1[reg] = pair_[1];                                                    \
++    } while (0)
++
++// FPSCR[FPRF] of a result that is zero or normal
++FM_INLINE u32 fm_class(f32 v)
++{
++    const bool negative = __builtin_signbit(v) != 0;
++    if (v == 0.0f)
++        return negative ? 0x12u : 0x02u;
++    return negative ? 0x08u : 0x04u;
++}
++
++FM_INLINE void fm_fprf(CPUState* ctx, f32 last)
++{
++    ctx->fpscr = (ctx->fpscr & ~(0x1Fu << 12)) | (fm_class(last) << 12);
++}
++
++// The same after fmuls or an exact frsp, which clear FI and FR
++FM_INLINE void fm_fprf_exact(CPUState* ctx, f32 last)
++{
++    ctx->fpscr &= ~0x00060000u;
++    fm_fprf(ctx, last);
++}
++
++// A comparison of a and b into CR0 and FPSCR[FPCC], after a result `last`
++FM_INLINE void fm_compare(CPUState* ctx, f32 a, f32 b, f32 last)
++{
++    const u32 order = a < b ? 8u : a > b ? 4u : 2u;
++    fm_fprf(ctx, last);
++    ctx->fpscr = (ctx->fpscr & ~(0xFu << 12)) | (order << 12);
++    ctx->cr = (ctx->cr & 0x0FFFFFFFu) | (order << 28);
++}
++
++// ps_sum0 rounds the untouched half of its result once more; here that is whatever the
++// register held before the call.
++FM_INLINE void fm_round_ps1(CPUState* ctx, u32 reg)
++{
++    const f64 value = ctx->ps1[reg];
++    const u64 bits = f64_bits(value);
++    if ((ctx->fpscr & 4u) != 0 && (bits & 0x7FFFFFFFFFFFFFFFull) < 0x3810000000000000ull)
++        ctx->ps1[reg] = f64_value(bits & 0x8000000000000000ull);
++    else
++        ctx->ps1[reg] = (f64)(f32)value;
++}
++
++// The stack below r1 where a function saves f14 and up.
++FM_INLINE void fm_spill(CPUState* ctx, u8* frame, u32 offset, u32 reg)
++{
++    write_be64(frame + offset, f64_bits(ctx->fpr[reg]));
++}
++
++// ---- Matrices (3 rows of 4)
++
++typedef struct {
++    FV4 row[3];
++} FastMtx;
++
++FM_INLINE FastMtx fm_load_mtx(FastCheck* check, const u8* p)
++{
++    FastMtx m;
++    for (int i = 0; i < 3; ++i) {
++        m.row[i] = fm_load4(p + 16 * i);
++        fm_small(check, m.row[i]);
++    }
++    return m;
++}
++
++// Columns; the fourth lane is zero.
++FM_INLINE void fm_columns(const FastMtx* m, FV4 col[4])
++{
++    const FV4 zero = fm_splat(0.0f);
++    const FV4 a = FM_SHUF(m->row[0], m->row[1], 0, 4, 1, 5);
++    const FV4 b = FM_SHUF(m->row[0], m->row[1], 2, 6, 3, 7);
++    const FV4 c = FM_SHUF(m->row[2], zero, 0, 4, 1, 4);
++    const FV4 d = FM_SHUF(m->row[2], zero, 2, 4, 3, 4);
++    col[0] = FM_SHUF(a, c, 0, 1, 4, 5);
++    col[1] = FM_SHUF(a, c, 2, 3, 6, 7);
++    col[2] = FM_SHUF(b, d, 0, 1, 4, 5);
++    col[3] = FM_SHUF(b, d, 2, 3, 6, 7);
++}
++
++// f<reg>.. = the matrix, a pair each
++FM_INLINE void fm_set_mtx(CPUState* ctx, u32 reg, const FastMtx* m)
++{
++    for (u32 i = 0; i < 3u; ++i) {
++        FM_SET(ctx, reg + 2u * i, m->row[i], 0, 1);
++        FM_SET(ctx, reg + 2u * i + 1u, m->row[i], 2, 3);
++    }
++}
++
++FM_INLINE int fm_identity(CPUState* ctx)
++{
++    u8* dst = fm_ptr(ctx, ctx->gpr[3], 48);
++    if (!dst)
++        return 0;
++    fm_store4(dst, (FV4){1.0f, 0.0f, 0.0f, 0.0f});
++    fm_store4(dst + 16, (FV4){0.0f, 1.0f, 0.0f, 0.0f});
++    fm_store4(dst + 32, (FV4){0.0f, 0.0f, 1.0f, 0.0f});
++    fm_set(ctx, 0, 0.0f, 0.0f);
++    fm_set(ctx, 1, 1.0f, 0.0f);
++    fm_set(ctx, 2, 0.0f, 1.0f);
++    return 11;
++}
++
++FM_INLINE int fm_copy(CPUState* ctx)
++{
++    const u8* src = fm_ptr(ctx, ctx->gpr[3], 48);
++    u8* dst = fm_ptr(ctx, ctx->gpr[4], 48);
++    if (!src || !dst || !fm_same_or_apart(src, dst, 48))
++        return 0;
++    FastCheck check = fm_check_start();
++    const FastMtx m = fm_load_mtx(&check, src);
++    for (int i = 0; i < 3; ++i)
++        fm_result(&check, m.row[i]);  // a register keeps a signalling NaN as it is
++    if (!fm_ok(&check))  // psq_st flushes subnormals
++        return 0;
++    for (int i = 0; i < 3; ++i)
++        fm_store4(dst + 16 * i, m.row[i]);
++    fm_set_mtx(ctx, 0, &m);
++    return 13;
++}
++
++FM_INLINE int fm_concat(CPUState* ctx)
++{
++    const u8* pa = fm_ptr(ctx, ctx->gpr[3], 48);
++    const u8* pb = fm_ptr(ctx, ctx->gpr[4], 48);
++    u8* dst = fm_ptr(ctx, ctx->gpr[5], 48);
++    u8* frame = fm_ptr(ctx, ctx->gpr[1] - 64u, 64);
++    if (!pa || !pb || !dst || !frame || !fm_apart(frame, 64, pa, 48) ||
++        !fm_apart(frame, 64, pb, 48) || !fm_apart(frame, 64, dst, 48))
++        return 0;
++    FastCheck check = fm_check_start();
++    const FastMtx a = fm_load_mtx(&check, pa);
++    const FastMtx b = fm_load_mtx(&check, pb);
++    const FV4 unit = {0.0f, 0.0f, 0.0f, 1.0f};
++    FV4 out[3];
++    for (int i = 0; i < 3; ++i) {
++        const FV4 r = a.row[i];
++        const FV4 s0 = b.row[0] * FM_SHUF(r, r, 0, 0, 0, 0);
++        const FV4 s1 = fm_fma(b.row[1], FM_SHUF(r, r, 1, 1, 1, 1), s0);
++        const FV4 s2 = fm_fma(b.row[2], FM_SHUF(r, r, 2, 2, 2, 2), s1);
++        const FV4 s3 = fm_fma(unit, FM_SHUF(r, r, 3, 3, 3, 3), s2);
++        out[i] = FM_SHUF(s2, s3, 0, 1, 6, 7);  // the first two columns skip the last step
++        fm_small(&check, s0);
++        fm_small(&check, s1);
++        fm_small(&check, s2);
++        fm_result(&check, out[i]);
++    }
++    if (!fm_ok(&check))
++        return 0;
++    write_be32(frame, ctx->gpr[1]);
++    fm_spill(ctx, frame, 8, 14);
++    fm_spill(ctx, frame, 16, 15);
++    fm_spill(ctx, frame, 40, 31);
++    for (int i = 0; i < 3; ++i)
++        fm_store4(dst + 16 * i, out[i]);
++    FM_SET(ctx, 0, out[2], 2, 3);
++    FM_SET(ctx, 1, a.row[0], 2, 3);
++    FM_SET(ctx, 2, out[2], 0, 1);
++    FM_SET(ctx, 3, a.row[1], 2, 3);
++    FM_SET(ctx, 4, a.row[2], 0, 1);
++    FM_SET(ctx, 5, a.row[2], 2, 3);
++    fm_set_mtx(ctx, 6, &b);
++    FM_SET(ctx, 12, out[0], 0, 1);
++    FM_SET(ctx, 13, out[0], 2, 3);
++    // lfd restores only the first half of these
++    ctx->ps1[14] = (f64)out[1][1];
++    ctx->ps1[15] = (f64)out[1][3];
++    ctx->ps1[31] = 1.0;
++    ctx->gpr[6] = g_fast_math_unit;
++    fm_fprf(ctx, out[2][2]);
++    return 51;
++}
++
++// PSMTXInverse and PSMTXInvXpose: the cofactors, the determinant and its reciprocal.
++// Returns 0 to give up, 1 for a singular matrix, 2 for the three columns of the inverse.
++// The registers are set only once nothing can fail any more; `rest` is what goes into them.
++typedef struct {
++    FV4 cof[3];
++    FV4 half;  // second halves next to the third cofactors, of no use to the result
++    f32 det, det1, estimate2, square, scale, scale1;
++} FastInverse;
++
++FM_INLINE int fm_invert(FastCheck* check, const FastMtx* m, FV4 inv[3], FastInverse* rest)
++{
++    const f32 m00 = m->row[0][0], m01 = m->row[0][1], m02 = m->row[0][2];
++    const f32 m10 = m->row[1][0], m11 = m->row[1][1], m12 = m->row[1][2];
++    const f32 m20 = m->row[2][0], m21 = m->row[2][1], m22 = m->row[2][2];
++
++    // inv[k] holds the cofactors of row k of the source: each x*y - z*w, the second
++    // product rounded first, in the order of the original.
++    const FV4 p0 = (FV4){m21, m22, m11, 0.0f} * (FV4){m12, m10, m20, 0.0f};
++    const FV4 c0 = fm_fma(((FV4){m11, m12, m10, 0.0f}), ((FV4){m22, m20, m21, 0.0f}), -p0);
++    const FV4 p1 = (FV4){m01, m02, m00, 0.0f} * (FV4){m22, m20, m21, 0.0f};
++    const FV4 c1 = fm_fma(((FV4){m21, m22, m01, 0.0f}), ((FV4){m02, m00, m20, 0.0f}), -p1);
++    const FV4 p2 = (FV4){m11, m12, m01, 0.0f} * (FV4){m02, m00, m10, 0.0f};
++    const FV4 c2 = fm_fma(((FV4){m01, m02, m00, 0.0f}), ((FV4){m12, m10, m11, 0.0f}), -p2);
++    fm_small(check, p0);
++    fm_small(check, p1);
++    fm_small(check, p2);
++    fm_result(check, c0);
++    fm_result(check, c1);
++    fm_result(check, c2);
++
++    const f32 d0 = m00 * c0[0];
++    const f32 d1 = __builtin_fmaf(m10, c1[0], d0);
++    const f32 det = __builtin_fmaf(m20, c2[0], d1);
++    fm_result(check, (FV4){d0, d1, det, 0.0f});
++    const f32 e1 = c0[1] + c1[1];
++    const f32 det1 = e1 + c2[1];
++    rest->cof[0] = c0;
++    rest->cof[1] = c1;
++    rest->cof[2] = c2;
++    rest->half = (FV4){m22, m02, m12, 0.0f} - (FV4){m12, m22, m02, 0.0f};
++    rest->det = det;
++    rest->det1 = det1;
++    fm_result(check, (FV4){e1, det1, 0.0f, 0.0f});
++    fm_result(check, rest->half);
++    if (!fm_ok(check))
++        return 0;
++    if (det == 0.0f)
++        return 1;
++
++    // One Newton step from the estimate of fres.
++    const f64 estimate64 = ppc_approx_reciprocal((f64)det);
++    const f32 estimate = (f32)estimate64;
++    if ((f64)estimate != estimate64)
++        return 0;
++    const f32 twice = estimate + estimate;
++    const f32 square = estimate * estimate;
++    const f32 scale = -__builtin_fmaf(det, square, -twice);
++    const f32 scale1 = -__builtin_fmaf(det1, square, -twice);
++    fm_result(check, (FV4){estimate, twice, square, scale});
++    fm_result(check, fm_splat(scale1));
++    rest->half *= fm_splat(scale);
++    fm_result(check, rest->half);
++    rest->estimate2 = twice;
++    rest->square = square;
++    rest->scale = scale;
++    rest->scale1 = scale1;
++    inv[0] = c0 * fm_splat(scale);
++    inv[1] = c1 * fm_splat(scale);
++    inv[2] = c2 * fm_splat(scale);
++    fm_result(check, inv[0]);
++    fm_result(check, inv[1]);
++    fm_result(check, inv[2]);
++    return 2;
++}
++
++// f8-f13, and all registers of the return for a singular matrix. `f1` and `f6` differ.
++FM_INLINE void fm_set_cofactors(CPUState* ctx, const FV4 c[3], FV4 half)
++{
++    FM_SET(ctx, 13, c[0], 0, 1);
++    FM_SET(ctx, 12, c[1], 0, 1);
++    FM_SET(ctx, 11, c[2], 0, 1);
++    fm_set(ctx, 10, c[0][2], half[0]);
++    fm_set(ctx, 9, c[1][2], half[1]);
++    fm_set(ctx, 8, c[2][2], half[2]);
++}
++
++FM_INLINE int fm_singular(CPUState* ctx, const FastMtx* m, const FastInverse* rest)
++{
++    fm_set_cofactors(ctx, rest->cof, rest->half);
++    fm_set(ctx, 0, m->row[0][0], 1.0f);
++    fm_set(ctx, 2, m->row[1][0], 1.0f);
++    FM_SET(ctx, 3, m->row[1], 1, 2);
++    fm_set(ctx, 4, m->row[2][0], 1.0f);
++    FM_SET(ctx, 5, m->row[2], 1, 2);
++    fm_set(ctx, 7, rest->det, rest->det1);
++    fm_compare(ctx, rest->det, 0.0f, rest->det);
++    ctx->gpr[3] = 0;
++    return 27 + 2;
++}
++
++FM_INLINE int fm_inverse(CPUState* ctx)
++{
++    const u8* src = fm_ptr(ctx, ctx->gpr[3], 48);
++    u8* dst = fm_ptr(ctx, ctx->gpr[4], 48);
++    if (!src || !dst)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FastMtx m = fm_load_mtx(&check, src);
++    FV4 inv[3];
++    FastInverse rest;
++    const int state = fm_invert(&check, &m, inv, &rest);
++    if (state == 0)
++        return 0;
++    if (state == 1) {
++        FM_SET(ctx, 1, m.row[0], 1, 2);
++        fm_set(ctx, 6, 0.0f, 0.0f);
++        return fm_singular(ctx, &m, &rest);
++    }
++    const FV4 t0 = inv[0] * fm_splat(m.row[0][3]);
++    const FV4 t1 = fm_fma(inv[1], fm_splat(m.row[1][3]), t0);
++    const FV4 t2 = -fm_fma(inv[2], fm_splat(m.row[2][3]), t1);
++    const f32 u0 = rest.half[0] * m.row[0][3];
++    const f32 u1 = __builtin_fmaf(rest.half[1], m.row[1][3], u0);
++    const f32 u2 = -__builtin_fmaf(rest.half[2], m.row[2][3], u1);
++    fm_small(&check, t0);
++    fm_small(&check, t1);
++    fm_result(&check, t2);
++    fm_result(&check, (FV4){u0, u1, u2, 0.0f});
++    if (!fm_ok(&check))
++        return 0;
++    const FV4 a = FM_SHUF(inv[0], inv[1], 0, 4, 1, 5);
++    const FV4 b = FM_SHUF(inv[2], t2, 0, 4, 1, 5);
++    const FV4 c = FM_SHUF(inv[0], inv[1], 2, 6, 2, 6);
++    const FV4 d = FM_SHUF(inv[2], t2, 2, 6, 2, 6);
++    fm_store4(dst, FM_SHUF(a, b, 0, 1, 4, 5));
++    fm_store4(dst + 16, FM_SHUF(a, b, 2, 3, 6, 7));
++    fm_store4(dst + 32, FM_SHUF(c, d, 0, 1, 4, 5));
++    fm_set_cofactors(ctx, inv, rest.half);
++    fm_set(ctx, 0, rest.scale, rest.scale1);
++    fm_set(ctx, 1, m.row[0][3], m.row[0][3]);
++    fm_set(ctx, 2, m.row[1][3], m.row[1][3]);
++    fm_set(ctx, 3, m.row[2][3], m.row[2][3]);
++    fm_set(ctx, 4, inv[2][1], t2[1]);
++    fm_set(ctx, 5, inv[2][0], t2[0]);
++    FM_SET(ctx, 6, t2, 0, 1);
++    fm_set(ctx, 7, t2[2], u2);
++    fm_compare(ctx, rest.det, 0.0f, rest.det);
++    fm_fprf(ctx, t2[2]);
++    ctx->gpr[3] = 1;
++    return 27 + 33;
++}
++
++FM_INLINE int fm_inv_xpose(CPUState* ctx)
++{
++    const u8* src = fm_ptr(ctx, ctx->gpr[3], 48);
++    u8* dst = fm_ptr(ctx, ctx->gpr[4], 48);
++    if (!src || !dst)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FastMtx m = fm_load_mtx(&check, src);
++    FV4 inv[3];
++    FastInverse rest;
++    const int state = fm_invert(&check, &m, inv, &rest);
++    if (state == 0)
++        return 0;
++    if (state == 1) {
++        fm_set(ctx, 1, 0.0f, 0.0f);
++        FM_SET(ctx, 6, m.row[0], 2, 0);
++        return fm_singular(ctx, &m, &rest);
++    }
++    if (!fm_ok(&check))
++        return 0;
++    const FV4 zero = fm_splat(0.0f);
++    for (int i = 0; i < 3; ++i)
++        fm_store4(dst + 16 * i, FM_SHUF(inv[i], zero, 0, 1, 2, 4));
++    fm_set_cofactors(ctx, inv, rest.half);
++    fm_set(ctx, 0, rest.scale, rest.scale1);
++    fm_set(ctx, 1, 0.0f, 0.0f);
++    fm_set(ctx, 2, m.row[1][0], 1.0f);
++    FM_SET(ctx, 3, m.row[1], 1, 2);
++    fm_set(ctx, 4, m.row[2][0], 1.0f);
++    fm_set(ctx, 5, rest.square, rest.square);
++    fm_set(ctx, 6, rest.estimate2, rest.estimate2);
++    fm_set(ctx, 7, rest.det, rest.det1);
++    fm_compare(ctx, rest.det, 0.0f, rest.det);
++    fm_fprf(ctx, inv[2][2]);
++    ctx->gpr[3] = 1;
++    return 27 + 21;
++}
++
++// PSMTXTrans and PSMTXScale
++FM_INLINE int fm_make(CPUState* ctx, bool scale)
++{
++    u8* dst = fm_ptr(ctx, ctx->gpr[3], 48);
++    if (!dst)
++        return 0;
++    FastCheck check = fm_check_start();
++    f32 x, y, z;
++    if (!fm_arg(&check, ctx->fpr[1], &x) || !fm_arg(&check, ctx->fpr[2], &y) ||
++        !fm_arg(&check, ctx->fpr[3], &z) || !fm_ok(&check))
++        return 0;
++    fm_set(ctx, 0, 0.0f, 0.0f);
++    if (scale) {
++        fm_store4(dst, (FV4){x, 0.0f, 0.0f, 0.0f});
++        fm_store4(dst + 16, (FV4){0.0f, y, 0.0f, 0.0f});
++        fm_store4(dst + 32, (FV4){0.0f, 0.0f, z, 0.0f});
++        return 10;
++    }
++    fm_set(ctx, 4, 1.0f, 1.0f);
++    fm_store4(dst, (FV4){1.0f, 0.0f, 0.0f, x});
++    fm_store4(dst + 16, (FV4){0.0f, 1.0f, 0.0f, y});
++    fm_store4(dst + 32, (FV4){0.0f, 0.0f, 1.0f, z});
++    return 13;
++}
++
++// PSMTXTransApply and PSMTXScaleApply
++FM_INLINE int fm_apply(CPUState* ctx, bool scale)
++{
++    const u8* src = fm_ptr(ctx, ctx->gpr[3], 48);
++    u8* dst = fm_ptr(ctx, ctx->gpr[4], 48);
++    if (!src || !dst || !fm_same_or_apart(src, dst, 48))
++        return 0;
++    FastCheck check = fm_check_start();
++    f32 v[3];
++    if (!fm_arg(&check, ctx->fpr[1], &v[0]) || !fm_arg(&check, ctx->fpr[2], &v[1]) ||
++        !fm_arg(&check, ctx->fpr[3], &v[2]))
++        return 0;
++    FastMtx m = fm_load_mtx(&check, src);
++    for (int i = 0; i < 3; ++i) {
++        if (scale)
++            m.row[i] *= fm_splat(v[i]);
++        else
++            m.row[i] = FM_SHUF(m.row[i], m.row[i] + fm_splat(v[i]), 0, 1, 2, 7);
++        fm_result(&check, m.row[i]);
++    }
++    if (!fm_ok(&check))
++        return 0;
++    for (int i = 0; i < 3; ++i)
++        fm_store4(dst + 16 * i, m.row[i]);
++    for (u32 i = 0; i < 3u; ++i)
++        fm_set(ctx, 1u + i, v[i], v[i]);
++    FM_SET(ctx, 4, m.row[0], 0, 1);
++    FM_SET(ctx, 5, m.row[0], 2, 3);
++    FM_SET(ctx, 6, m.row[1], 0, 1);
++    FM_SET(ctx, 7, m.row[1], 2, 3);
++    if (scale) {
++        FM_SET(ctx, 8, m.row[2], 0, 1);
++        FM_SET(ctx, 2, m.row[2], 2, 3);
++        fm_fprf_exact(ctx, m.row[2][2]);
++        return 22;
++    }
++    FM_SET(ctx, 9, m.row[2], 0, 1);
++    FM_SET(ctx, 8, m.row[2], 2, 3);
++    fm_fprf_exact(ctx, m.row[2][3]);
++    return 19;
++}
++
++FM_INLINE int fm_mult_vec(CPUState* ctx)
++{
++    const u8* pm = fm_ptr(ctx, ctx->gpr[3], 48);
++    const u8* src = fm_ptr(ctx, ctx->gpr[4], 12);
++    u8* dst = fm_ptr(ctx, ctx->gpr[5], 12);
++    if (!pm || !src || !dst || !fm_apart(pm, 48, dst, 12))
++        return 0;
++    FastCheck check = fm_check_start();
++    const FastMtx m = fm_load_mtx(&check, pm);
++    const FV4 v = fm_load3(src);
++    fm_small(&check, v);
++    FV4 col[4];
++    fm_columns(&m, col);
++    // (m0*x + m2*z) + (m1*y + m3)
++    const FV4 t0 = col[0] * FM_SHUF(v, v, 0, 0, 0, 0);
++    const FV4 t1 = col[1] * FM_SHUF(v, v, 1, 1, 1, 1);
++    const FV4 s0 = fm_fma(col[2], FM_SHUF(v, v, 2, 2, 2, 2), t0);
++    const FV4 s1 = col[3] + t1;
++    const FV4 out = s0 + s1;
++    fm_small(&check, t0);
++    fm_small(&check, t1);
++    fm_small(&check, s0);
++    fm_small(&check, s1);
++    fm_result(&check, out);
++    if (!fm_ok(&check))
++        return 0;
++    fm_store3(dst, out);
++    FM_SET(ctx, 0, v, 0, 1);
++    fm_set(ctx, 1, v[2], 1.0f);
++    FM_SET(ctx, 2, m.row[2], 0, 1);
++    FM_SET(ctx, 3, m.row[2], 2, 3);
++    fm_set(ctx, 4, t0[2], t1[2]);
++    fm_set(ctx, 5, s0[2], s1[2]);
++    fm_round_ps1(ctx, 6);
++    ctx->fpr[6] = (f64)out[2];
++    FM_SET(ctx, 8, m.row[1], 0, 1);
++    FM_SET(ctx, 9, m.row[1], 2, 3);
++    fm_set(ctx, 10, t0[1], t1[1]);
++    fm_set(ctx, 11, s0[1], s1[1]);
++    fm_round_ps1(ctx, 12);
++    ctx->fpr[12] = (f64)out[1];
++    fm_fprf(ctx, out[2]);
++    return 21;
++}
++
++FM_INLINE int fm_mult_vec_sr(CPUState* ctx)
++{
++    const u8* pm = fm_ptr(ctx, ctx->gpr[3], 48);
++    const u8* src = fm_ptr(ctx, ctx->gpr[4], 12);
++    u8* dst = fm_ptr(ctx, ctx->gpr[5], 12);
++    if (!pm || !src || !dst)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FastMtx m = fm_load_mtx(&check, pm);
++    const FV4 v = fm_load3(src);
++    fm_small(&check, v);
++    FV4 col[4];
++    fm_columns(&m, col);
++    // (m0*x + m1*y) + m2*z, each product of the sum rounded
++    const FV4 t0 = col[0] * FM_SHUF(v, v, 0, 0, 0, 0);
++    const FV4 t1 = col[1] * FM_SHUF(v, v, 1, 1, 1, 1);
++    const FV4 s0 = t0 + t1;
++    const FV4 out = fm_fma(col[2], FM_SHUF(v, v, 2, 2, 2, 2), s0);
++    fm_small(&check, t0);
++    fm_small(&check, t1);
++    const FV4 half = col[3] + t1;  // the second half of the last step
++    fm_small(&check, s0);
++    fm_result(&check, out);
++    fm_result(&check, half);
++    if (!fm_ok(&check))
++        return 0;
++    fm_store3(dst, out);
++    FM_SET(ctx, 0, m.row[0], 0, 1);
++    FM_SET(ctx, 1, m.row[0], 2, 3);
++    FM_SET(ctx, 2, m.row[1], 0, 1);
++    FM_SET(ctx, 3, m.row[1], 2, 3);
++    FM_SET(ctx, 4, m.row[2], 0, 1);
++    FM_SET(ctx, 5, m.row[2], 2, 3);
++    FM_SET(ctx, 6, v, 0, 1);
++    fm_set(ctx, 7, v[2], 1.0f);
++    fm_set(ctx, 8, s0[0], t1[0]);
++    fm_set(ctx, 9, out[0], half[0]);
++    fm_set(ctx, 10, s0[1], t1[1]);
++    fm_set(ctx, 11, out[1], half[1]);
++    fm_set(ctx, 12, s0[2], t1[2]);
++    fm_set(ctx, 13, out[2], half[2]);
++    fm_fprf(ctx, out[2]);
++    return 21;
++}
++
++// PSMTXMultVecArray and PSMTXMultVecArraySR
++#define FM_ARRAY_MAX 64u
++
++FM_INLINE int fm_mult_vec_array(CPUState* ctx, bool translate)
++{
++    const u32 count = ctx->gpr[6];
++    // With fewer than two the original loop runs 2^32 times
++    if (count < 2u || count > FM_ARRAY_MAX)
++        return 0;
++    const u32 cycles = (translate ? 20u : 19u) + 11u * (count - 1u) + 5u;
++    // The original can stop between two vectors for an interrupt
++    if (ctx->downcount - (s64)cycles <= ctx->cycle_budget)
++        return 0;
++
++    const u8* pm = fm_ptr(ctx, ctx->gpr[3], 48);
++    const u8* src = fm_ptr(ctx, ctx->gpr[4], 12u * count);
++    u8* dst = fm_ptr(ctx, ctx->gpr[5], 12u * count);
++    if (!pm || !src || !dst || !fm_same_or_apart(src, dst, 12u * count))
++        return 0;
++
++    FastCheck check = fm_check_start();
++    const FastMtx m = fm_load_mtx(&check, pm);
++    FV4 col[4];
++    fm_columns(&m, col);
++
++    FV4 out[FM_ARRAY_MAX];
++    FV4 v, s1, px, py, t0;
++    for (u32 i = 0; i < count; ++i) {
++        v = fm_load3(src + 12u * i);
++        const FV4 x = FM_SHUF(v, v, 0, 0, 0, 0);
++        const FV4 y = FM_SHUF(v, v, 1, 1, 1, 1);
++        const FV4 z = FM_SHUF(v, v, 2, 2, 2, 2);
++        px = col[0] * x;
++        py = col[1] * y;
++        // The first two rows
++        const FV4 s0 = translate ? fm_fma(col[0], x, col[3]) : px;
++        s1 = fm_fma(col[1], y, s0);
++        const FV4 s2 = fm_fma(col[2], z, s1);
++        // The third row sums in another order
++        t0 = fm_fma(col[2], z, px);
++        const FV4 t1 = translate ? col[3] + py : py;
++        const FV4 t2 = t0 + t1;
++        out[i] = FM_SHUF(s2, t2, 0, 1, 6, 7);
++        fm_small(&check, v);
++        fm_small(&check, FM_SHUF(s0, px, 0, 1, 6, 6));
++        fm_small(&check, FM_SHUF(s1, py, 0, 1, 6, 6));
++        fm_small(&check, FM_SHUF(t0, t1, 2, 2, 6, 6));
++        fm_result(&check, out[i]);
++    }
++    const f32 half = (translate ? m.row[2][3] : 1.0f) + py[2];
++    fm_result(&check, fm_splat(half));
++    if (!fm_ok(&check))
++        return 0;
++    for (u32 i = 0; i < count; ++i)
++        fm_store3(dst + 12u * i, out[i]);
++
++    const FV4 last = out[count - 1u];
++    FM_SET(ctx, 0, col[0], 0, 1);
++    FM_SET(ctx, 1, col[1], 0, 1);
++    FM_SET(ctx, 2, col[2], 0, 1);
++    if (translate) {
++        FM_SET(ctx, 3, col[3], 0, 1);
++        FM_SET(ctx, 4, m.row[2], 0, 1);
++        FM_SET(ctx, 5, m.row[2], 2, 3);
++        FM_SET(ctx, 11, m.row[0], 2, 3);
++    } else {
++        FM_SET(ctx, 3, m.row[2], 0, 1);
++        fm_set(ctx, 4, m.row[2][2], 1.0f);
++        fm_set(ctx, 11, m.row[0][2], 1.0f);
++    }
++    FM_SET(ctx, 6, v, 0, 1);
++    fm_set(ctx, 7, v[2], 1.0f);
++    FM_SET(ctx, 8, s1, 0, 1);
++    fm_set(ctx, 9, px[2], py[2]);
++    fm_set(ctx, 10, t0[2], half);
++    FM_SET(ctx, 12, last, 0, 1);
++    fm_set(ctx, 13, last[2], py[2]);
++    fm_fprf(ctx, last[2]);
++    ctx->gpr[4] += 12u * count - 4u;
++    ctx->gpr[5] += 12u * count - 4u;
++    ctx->gpr[6] = count - 1u;
++    ctx->ctr = 0;
++    return (int)cycles;
++}
++
++FM_INLINE int fm_reorder(CPUState* ctx)
++{
++    const u8* src = fm_ptr(ctx, ctx->gpr[3], 48);
++    u8* dst = fm_ptr(ctx, ctx->gpr[4], 48);
++    if (!src || !dst)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FastMtx m = fm_load_mtx(&check, src);
++    for (int i = 0; i < 3; ++i)
++        fm_result(&check, m.row[i]);  // a register keeps a signalling NaN as it is
++    if (!fm_ok(&check))
++        return 0;
++    FV4 col[4];
++    fm_columns(&m, col);
++    fm_store4(dst, FM_SHUF(col[0], col[1], 0, 1, 2, 4));
++    fm_store4(dst + 16, FM_SHUF(col[1], col[2], 1, 2, 4, 5));
++    fm_store4(dst + 32, FM_SHUF(col[2], col[3], 2, 4, 5, 6));
++    fm_set_mtx(ctx, 0, &m);
++    FM_SET(ctx, 6, col[0], 0, 1);
++    fm_set(ctx, 12, col[0][2], col[1][0]);
++    FM_SET(ctx, 7, col[1], 1, 2);
++    FM_SET(ctx, 8, col[2], 0, 1);
++    fm_set(ctx, 9, col[2][2], col[3][0]);
++    FM_SET(ctx, 10, col[3], 1, 2);
++    return 19;
++}
++
++// ---- Vectors
++
++FM_INLINE int fm_vec_add(CPUState* ctx, bool subtract)
++{
++    const u8* pa = fm_ptr(ctx, ctx->gpr[3], 12);
++    const u8* pb = fm_ptr(ctx, ctx->gpr[4], 12);
++    u8* dst = fm_ptr(ctx, ctx->gpr[5], 12);
++    if (!pa || !pb || !dst || !fm_same_or_apart(pa, dst, 12) || !fm_same_or_apart(pb, dst, 12))
++        return 0;
++    FastCheck check = fm_check_start();
++    const FV4 a = fm_load3(pa);
++    const FV4 b = fm_load3(pb);
++    const FV4 out = subtract ? a - b : a + b;
++    fm_small(&check, a);
++    fm_small(&check, b);
++    fm_result(&check, out);
++    if (!fm_ok(&check))
++        return 0;
++    fm_store3(dst, out);
++    FM_SET(ctx, 2, a, 0, 1);
++    fm_set(ctx, 3, a[2], 1.0f);
++    FM_SET(ctx, 4, b, 0, 1);
++    fm_set(ctx, 5, b[2], 1.0f);
++    FM_SET(ctx, 6, out, 0, 1);
++    fm_set(ctx, 7, out[2], subtract ? 0.0f : 2.0f);
++    fm_fprf(ctx, out[2]);
++    return 9;
++}
++
++FM_INLINE int fm_vec_scale(CPUState* ctx)
++{
++    const u8* src = fm_ptr(ctx, ctx->gpr[3], 12);
++    u8* dst = fm_ptr(ctx, ctx->gpr[4], 12);
++    if (!src || !dst)
++        return 0;
++    FastCheck check = fm_check_start();
++    f32 scale;
++    if (!fm_arg(&check, ctx->fpr[1], &scale))
++        return 0;
++    const FV4 v = fm_load3(src);
++    const FV4 out = v * fm_splat(scale);
++    fm_small(&check, v);
++    fm_result(&check, out);
++    if (!fm_ok(&check))
++        return 0;
++    fm_store3(dst, out);
++    fm_set(ctx, 0, out[2], scale);
++    fm_set(ctx, 2, v[2], 1.0f);
++    fm_fprf(ctx, out[2]);
++    return 7;
++}
++
++// (x*x + z*z) + y*y
++FM_INLINE f32 fm_square_mag(FastCheck* check, FV4 v)
++{
++    const FV4 squares = v * v;
++    const f32 s = __builtin_fmaf(v[2], v[2], squares[0]);
++    const f32 sum = s + squares[1];
++    fm_small(check, v);
++    fm_small(check, squares);
++    fm_result(check, (FV4){s, sum, 0.0f, 0.0f});
++    return sum;
++}
++
++// 1/sqrt(value): the estimate of frsqrte and one Newton step. The estimate has 26
++// fraction bits, one more than a multiplication uses of its second operand.
++FM_INLINE f32 fm_rsqrt(FastCheck* check, f32 value, f32* step)
++{
++    const f64 estimate = ppc_approx_rsqrt((f64)value);
++    const u64 bits = f64_bits(estimate);
++    const f64 rounded = f64_value((bits & 0xFFFFFFFFF8000000ull) + (bits & 0x8000000ull));
++    const f32 square = (f32)(estimate * rounded);
++    const f32 half = (f32)(estimate * 0.5);
++    const f32 correction = -__builtin_fmaf(square, value, -3.0f);
++    const f32 result = correction * half;
++    fm_result(check, (FV4){square, half, correction, result});
++    *step = correction;
++    return result;
++}
++
++FM_INLINE int fm_vec_normalize(CPUState* ctx)
++{
++    const u8* src = fm_ptr(ctx, ctx->gpr[3], 12);
++    u8* dst = fm_ptr(ctx, ctx->gpr[4], 12);
++    if (!src || !dst)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FV4 v = fm_load3(src);
++    const f32 square = fm_square_mag(&check, v);
++    if (!fm_ok(&check) || square == 0.0f)
++        return 0;
++    f32 step;
++    const f64 half = ppc_approx_rsqrt((f64)square) * 0.5;
++    const f32 factor = fm_rsqrt(&check, square, &step);
++    const FV4 out = v * fm_splat(factor);
++    fm_result(&check, out);
++    if (!fm_ok(&check))
++        return 0;
++    fm_store3(dst, out);
++    fm_set(ctx, 0, (f32)half, (f32)half);
++    fm_set(ctx, 1, 3.0f, 3.0f);
++    FM_SET(ctx, 2, out, 0, 1);
++    fm_set(ctx, 3, out[2], factor);
++    fm_set(ctx, 4, square, 1.0f);
++    fm_set(ctx, 5, factor, factor);
++    fm_set(ctx, 6, step, step);
++    fm_fprf_exact(ctx, out[2]);
++    return 17;
++}
++
++FM_INLINE int fm_vec_square_mag(CPUState* ctx)
++{
++    const u8* src = fm_ptr(ctx, ctx->gpr[3], 12);
++    if (!src)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FV4 v = fm_load3(src);
++    const f32 square = fm_square_mag(&check, v);
++    if (!fm_ok(&check))
++        return 0;
++    fm_set(ctx, 0, v[0] * v[0], v[1] * v[1]);
++    fm_set(ctx, 1, square, v[1] * v[1]);
++    fm_fprf(ctx, square);
++    return 6;
++}
++
++FM_INLINE int fm_vec_mag(CPUState* ctx)
++{
++    const u8* src = fm_ptr(ctx, ctx->gpr[3], 12);
++    if (!src)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FV4 v = fm_load3(src);
++    const f32 square = fm_square_mag(&check, v);
++    if (!fm_ok(&check))
++        return 0;
++    if (square == 0.0f) {
++        fm_set(ctx, 0, v[0] * v[0], v[1] * v[1]);
++        fm_set(ctx, 1, square, v[1] * v[1]);
++        fm_set(ctx, 2, 0.0f, 0.0f);
++        fm_set(ctx, 4, 0.5f, 0.5f);
++        fm_compare(ctx, square, 0.0f, square);
++        return 9 + 1;
++    }
++    f32 step;
++    const f32 factor = fm_rsqrt(&check, square, &step);
++    const f32 mag = square * factor;
++    fm_result(&check, fm_splat(mag));
++    if (!fm_ok(&check))
++        return 0;
++    fm_set(ctx, 0, factor, factor);
++    fm_set(ctx, 1, mag, mag);
++    fm_set(ctx, 2, step, step);
++    fm_set(ctx, 3, 3.0f, 3.0f);
++    fm_set(ctx, 4, 0.5f, 0.5f);
++    fm_compare(ctx, square, 0.0f, square);
++    fm_fprf_exact(ctx, mag);
++    return 9 + 7 + 1;
++}
++
++FM_INLINE int fm_vec_dot(CPUState* ctx)
++{
++    const u8* pa = fm_ptr(ctx, ctx->gpr[3], 12);
++    const u8* pb = fm_ptr(ctx, ctx->gpr[4], 12);
++    if (!pa || !pb)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FV4 a = fm_load3(pa);
++    const FV4 b = fm_load3(pb);
++    const f32 py = a[1] * b[1];
++    const f32 pz = a[2] * b[2];
++    const f32 s = __builtin_fmaf(a[0], b[0], py);
++    const f32 sum = s + pz;
++    fm_small(&check, a);
++    fm_small(&check, b);
++    const f32 half = __builtin_fmaf(a[1], b[1], pz);
++    fm_result(&check, (FV4){py, pz, s, sum});
++    fm_result(&check, fm_splat(half));
++    if (!fm_ok(&check))
++        return 0;
++    fm_set(ctx, 1, sum, pz);
++    fm_set(ctx, 2, py, pz);
++    fm_set(ctx, 3, s, half);
++    FM_SET(ctx, 4, b, 0, 1);
++    FM_SET(ctx, 5, a, 0, 1);
++    fm_fprf(ctx, sum);
++    return 8;
++}
++
++FM_INLINE int fm_vec_cross(CPUState* ctx)
++{
++    const u8* pa = fm_ptr(ctx, ctx->gpr[3], 12);
++    const u8* pb = fm_ptr(ctx, ctx->gpr[4], 12);
++    u8* dst = fm_ptr(ctx, ctx->gpr[5], 12);
++    if (!pa || !pb || !dst)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FV4 a = fm_load3(pa);
++    const FV4 b = fm_load3(pb);
++    // (a1*b2 - b1*a2, -(a0*b2 - b0*a2), -(a1*b0 - b1*a0)), the second product rounded
++    const FV4 p = FM_SHUF(b, b, 1, 0, 1, 3) * FM_SHUF(a, a, 2, 2, 0, 3);
++    const FV4 d = fm_fma(FM_SHUF(a, a, 1, 0, 1, 3), FM_SHUF(b, b, 2, 2, 0, 3), -p);
++    const FV4 out = (FV4)((UV4)d ^ (UV4){0u, 0x80000000u, 0x80000000u, 0u});
++    fm_small(&check, a);
++    fm_small(&check, b);
++    const f32 q = b[0] * a[0];
++    const f32 half = __builtin_fmaf(a[0], b[1], -q);
++    fm_small(&check, p);
++    fm_result(&check, out);
++    fm_result(&check, (FV4){q, half, 0.0f, 0.0f});
++    if (!fm_ok(&check))
++        return 0;
++    fm_store3(dst, out);
++    FM_SET(ctx, 0, a, 0, 1);
++    FM_SET(ctx, 1, b, 0, 1);
++    fm_set(ctx, 2, a[2], a[2]);
++    fm_set(ctx, 3, b[2], b[2]);
++    FM_SET(ctx, 4, p, 1, 0);
++    FM_SET(ctx, 5, d, 1, 0);
++    FM_SET(ctx, 6, b, 1, 0);
++    fm_set(ctx, 7, q, p[2]);
++    fm_set(ctx, 8, half, d[2]);
++    fm_set(ctx, 9, d[0], d[0]);
++    FM_SET(ctx, 10, out, 1, 2);
++    fm_fprf(ctx, half);
++    return 15;
++}
++
++// PSVECSquareDistance and PSVECDistance
++FM_INLINE int fm_vec_distance(CPUState* ctx, bool root)
++{
++    const u8* pa = fm_ptr(ctx, ctx->gpr[3], 12);
++    const u8* pb = fm_ptr(ctx, ctx->gpr[4], 12);
++    if (!pa || !pb)
++        return 0;
++    FastCheck check = fm_check_start();
++    const FV4 a = fm_load3(pa);
++    const FV4 b = fm_load3(pb);
++    const FV4 d = a - b;
++    const f32 py = d[1] * d[1];
++    const f32 pz = d[2] * d[2];
++    const f32 s = __builtin_fmaf(d[0], d[0], py);
++    const f32 square = s + pz;
++    fm_small(&check, a);
++    fm_small(&check, b);
++    fm_small(&check, d);
++    fm_result(&check, (FV4){py, pz, s, square});
++    if (!fm_ok(&check))
++        return 0;
++    if (!root || square == 0.0f) {
++        fm_set(ctx, 1, square, pz);
++        fm_set(ctx, 2, py, pz);
++        if (!root) {
++            FM_SET(ctx, 0, d, 0, 1);
++            fm_fprf(ctx, square);
++            return 10;
++        }
++        fm_set(ctx, 0, 0.0f, 0.0f);
++        fm_set(ctx, 3, 0.5f, 0.5f);
++        fm_compare(ctx, 0.0f, square, square);
++        return 13 + 1;
++    }
++    f32 step;
++    const f32 factor = fm_rsqrt(&check, square, &step);
++    const f32 distance = square * factor;
++    fm_result(&check, fm_splat(distance));
++    if (!fm_ok(&check))
++        return 0;
++    fm_set(ctx, 0, factor, factor);
++    fm_set(ctx, 1, distance, distance);
++    fm_set(ctx, 2, step, step);
++    fm_set(ctx, 3, 0.5f, 0.5f);
++    fm_set(ctx, 4, 3.0f, 3.0f);
++    fm_compare(ctx, 0.0f, square, square);
++    fm_fprf_exact(ctx, distance);
++    return 13 + 7 + 1;
++}
++
++// ---- Dispatch
++
++#if defined(MODULE_FAST_MATH_COUNT)
++// For tests/psmtx_fast_equivalence.c
++__attribute__((visibility("default")))
++#if defined(_WIN32)
++__declspec(dllexport)
++#endif
++u32 g_fast_math_hits;
++#endif
++
++// Runs the function at ctx->pc if it is one of these; false leaves everything unchanged.
++static __attribute__((noinline)) bool fast_math_call(CPUState* ctx)
++{
++    // MSR[FP] set, GQR0 plain floats, paired singles on, round to nearest, no enabled
++    // floating-point exceptions, no lwarx reservation a store could clear
++    if (!(ctx->msr & PPC_MSR_FP) || ctx->gqr[0] != 0 || !(ctx->hid2 & PPC_HID2_LSQE) ||
++        (ctx->fpscr & 0xFBu) != 0 || ctx->reserve_valid)
++        return false;
++
++    int cycles;
++    switch (ctx->pc - g_fast_math_base) {
++    case FM_MTX_IDENTITY: cycles = fm_identity(ctx); break;
++    case FM_MTX_COPY: cycles = fm_copy(ctx); break;
++    case FM_MTX_CONCAT: cycles = fm_concat(ctx); break;
++    case FM_MTX_INVERSE: cycles = fm_inverse(ctx); break;
++    case FM_MTX_INV_XPOSE: cycles = fm_inv_xpose(ctx); break;
++    case FM_MTX_TRANS: cycles = fm_make(ctx, false); break;
++    case FM_MTX_TRANS_APPLY: cycles = fm_apply(ctx, false); break;
++    case FM_MTX_SCALE: cycles = fm_make(ctx, true); break;
++    case FM_MTX_SCALE_APPLY: cycles = fm_apply(ctx, true); break;
++    case FM_MTX_MULT_VEC: cycles = fm_mult_vec(ctx); break;
++    case FM_MTX_MULT_VEC_ARRAY: cycles = fm_mult_vec_array(ctx, true); break;
++    case FM_MTX_MULT_VEC_SR: cycles = fm_mult_vec_sr(ctx); break;
++    case FM_MTX_MULT_VEC_ARRAY_SR: cycles = fm_mult_vec_array(ctx, false); break;
++    case FM_VEC_ADD: cycles = fm_vec_add(ctx, false); break;
++    case FM_VEC_SUBTRACT: cycles = fm_vec_add(ctx, true); break;
++    case FM_VEC_SCALE: cycles = fm_vec_scale(ctx); break;
++    case FM_VEC_NORMALIZE: cycles = fm_vec_normalize(ctx); break;
++    case FM_VEC_SQUARE_MAG: cycles = fm_vec_square_mag(ctx); break;
++    case FM_VEC_MAG: cycles = fm_vec_mag(ctx); break;
++    case FM_VEC_DOT_PRODUCT: cycles = fm_vec_dot(ctx); break;
++    case FM_VEC_CROSS_PRODUCT: cycles = fm_vec_cross(ctx); break;
++    case FM_VEC_SQUARE_DISTANCE: cycles = fm_vec_distance(ctx, false); break;
++    case FM_VEC_DISTANCE: cycles = fm_vec_distance(ctx, true); break;
++    case FM_MTX_REORDER: cycles = fm_reorder(ctx); break;
++    default: return false;
++    }
++    if (cycles == 0)
++        return false;
++#if defined(MODULE_FAST_MATH_COUNT)
++    ++g_fast_math_hits;
++#endif
++    ctx->downcount -= cycles;
++    ctx->pc = ctx->lr & ~3u;
++    return true;
++}
++
++// One subtraction and compare for every address outside the library.
++#define FAST_MATH_CALL(ctx, address) \
++    (__builtin_expect((address) - g_fast_math_base < (u32)FM_SIZE, 0) && fast_math_call(ctx))
++
++#else
++
++static void fast_math_init(void) {}
++#define FAST_MATH_CALL(ctx, address) 0
++
++#endif
++
++#endif /* MODULE_PSMTX_FAST_H */
