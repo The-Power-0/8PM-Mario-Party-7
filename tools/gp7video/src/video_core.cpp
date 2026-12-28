@@ -36,6 +36,7 @@
 
 #include "VideoCommon/AbstractGfx.h"
 #include "VideoCommon/AsyncRequests.h"
+#include "VideoCommon/AsyncShaderCompiler.h"
 #include "VideoCommon/BPMemory.h"
 #include "VideoCommon/CPMemory.h"
 #include "VideoCommon/CommandProcessor.h"
@@ -380,6 +381,7 @@ bool Init(VideoHost& host, const InitOptions& options)
   detail::SetHost(&host);
   detail::DeclareCpuThread();
   system.SetDualCoreMode(options.dual_core);
+  VideoCommon::AsyncShaderCompiler::SetBeforeWorkCallback(options.before_shader_compile);
   state.dual_core = options.dual_core;
 
   system.GetMemory().SetRam(host.GuestRam(), host.GuestRamSize());

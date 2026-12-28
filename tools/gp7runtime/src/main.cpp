@@ -1330,7 +1330,10 @@ int Run(int argc, char **argv) {
       text += "module=" + gp7::PathToUtf8(module.parent_path().filename()) +
               " chunks=" + std::to_string(desc->num_chunk_ranges) + " code=" + Hex(chunks) + "\n";
       text += "overlays=" + OverlayStamp(overlays) + "\n";
-      text += "patch_set=" + std::string(aspect == "16:9" ? "16:9 Widescreen" : "none") + "\n";
+      // Running patched code in one go moves the points where interrupts arrive, so in 16:9
+      // this can't play with 0.3.11 and older (or with a module from then).
+      text += "patch_set=" + std::string(aspect == "16:9" ? "16:9 Widescreen" : "none") +
+              (aspect == "16:9" && core.ChainsPatchedCode() ? " chained" : "") + "\n";
       text += "aspect=" + aspect + "\n";
       text += "native_io=" + parts + "\n";
       // Not the GPU backend: with a GPU renderer guest RAM doesn't depend on it (EFB and XFB

@@ -842,7 +842,7 @@ void DrawPresetsBar(SettingsValues &settings, const UiFonts &fonts, float scale)
     const char *desc;
   };
   constexpr PresetDef kPresets[] = {
-      {PerformancePreset::LowEnd, "Low-end PC", "1x Native, No AA, 30 FPS"},
+      {PerformancePreset::LowEnd, "Low-end PC", "1x Native, No AA, 60 FPS"},
       {PerformancePreset::Balanced, "Balanced", "2x (720p), Default AA/AF, 60 FPS"},
       {PerformancePreset::High, "High", "4x (1440p), 4x MSAA, 16x AF, 60 FPS"},
       {PerformancePreset::Ultra, "Ultra", "6x (4K), 8x MSAA, 16x AF, 60 FPS"},

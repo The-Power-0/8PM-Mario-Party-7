@@ -15,6 +15,9 @@
 namespace gp7 {
 namespace {
 std::atomic<bool> s_on{false};
+#ifdef _WIN32
+std::atomic<bool> s_guest_placed{false};
+#endif
 } // namespace
 
 void SetThreadPlacement(bool on) { s_on.store(on, std::memory_order_relaxed); }
@@ -82,6 +85,31 @@ const std::vector<PhysicalCore> &Cores() {
 
 } // namespace
 
+std::uint64_t ProcessCpuMask() {
+  DWORD_PTR process_mask = 0, system_mask = 0;
+  if (!GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask))
+    return 0;
+  return process_mask;  // 0 when the process runs in several groups
+}
+
+std::uint64_t BackgroundCpuMask() {
+  if (!s_on.load(std::memory_order_relaxed) || GetActiveProcessorGroupCount() != 1)
+    return 0;
+  const auto &cores = Cores();
+  if (cores.size() < 2)
+    return 0;
+  return ProcessCpuMask() & ~static_cast<std::uint64_t>(cores[0].mask | cores[1].mask);
+}
+
+void KeepThisThreadOffGameCores() {
+  static thread_local bool done = false;
+  if (done || !s_guest_placed.load(std::memory_order_acquire))
+    return;
+  done = true;
+  if (const std::uint64_t mask = BackgroundCpuMask())
+    SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(mask));
+}
+
 bool PlaceThisThread(ThreadRole role) {
   // Not only when pinning: a thread Windows may put on an efficiency core is slow either way.
   diag::DisableThreadPowerThrottling(role == ThreadRole::Guest ? "guest" : "GPU");
@@ -99,12 +127,20 @@ bool PlaceThisThread(ThreadRole role) {
                  role == ThreadRole::Guest ? "guest" : "GPU", GetLastError());
     return false;
   }
-  std::fprintf(stderr, "[native] %s thread on the core with logical CPUs mask 0x%llX (group %u)\n",
+  const bool raised = BackgroundCpuMask() != 0 &&
+                      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+  std::fprintf(stderr, "[native] %s thread on the core with logical CPUs mask 0x%llX (group %u)%s\n",
                role == ThreadRole::Guest ? "guest" : "GPU", static_cast<unsigned long long>(core.mask),
-               static_cast<unsigned>(core.group));
+               static_cast<unsigned>(core.group), raised ? ", above normal priority" : "");
+  if (role == ThreadRole::Guest)
+    s_guest_placed.store(true, std::memory_order_release);
   return true;
 }
 #else
+std::uint64_t ProcessCpuMask() { return 0; }
+std::uint64_t BackgroundCpuMask() { return 0; }
+void KeepThisThreadOffGameCores() {}
+
 bool PlaceThisThread(ThreadRole role) {
   diag::DisableThreadPowerThrottling(role == ThreadRole::Guest ? "guest" : "GPU");
   return false;

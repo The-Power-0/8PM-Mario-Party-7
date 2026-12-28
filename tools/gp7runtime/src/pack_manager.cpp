@@ -1,5 +1,7 @@
 #include "pack_manager.hpp"
 
+#include "thread_placement.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -159,10 +161,11 @@ bool PackManager::StartLocked(const std::string &first_need) {
     if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
       AssignProcessToJobObject(job, pi.hProcess);
   }
+  m_job = job;
+  LimitCpusLocked(!first_need.empty());
   ResumeThread(pi.hThread);
   CloseHandle(pi.hThread);
 
-  m_job = job;
   m_process = pi.hProcess;
   m_stdin_write = stdin_write;
   m_stdout_read = stdout_read;
@@ -250,9 +253,32 @@ void PackManager::SendLineLocked(const std::string &line) {
 #endif
 }
 
+void PackManager::LimitCpusLocked(bool game_waits) {
+#if defined(_WIN32)
+  if (!m_job)
+    return;
+  const std::uint64_t background = BackgroundCpuMask();
+  if (background == 0)
+    return;
+  const bool all = game_waits || m_options.initial_mode == Mode::Full;
+  const std::uint64_t mask = all ? ProcessCpuMask() : background;
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags =
+      JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_AFFINITY;
+  limits.BasicLimitInformation.Affinity = static_cast<ULONG_PTR>(mask);
+  if (!SetInformationJobObject(static_cast<HANDLE>(m_job), JobObjectExtendedLimitInformation,
+                               &limits, sizeof(limits)))
+    std::fprintf(stderr, "[packs] can't choose the CPUs of the pack builder (error %lu)\n",
+                 GetLastError());
+#else
+  (void)game_waits;
+#endif
+}
+
 void PackManager::SetMode(Mode mode) {
   std::lock_guard lock(m_mutex);
   m_options.initial_mode = mode;
+  LimitCpusLocked(false);
   if (m_started && !m_exited)
     SendLineLocked(mode == Mode::Background ? "background" : "full");
 }
@@ -311,6 +337,7 @@ bool PackManager::EnsurePack(const char *rel_name) {
     tick_cb = m_options.on_wait_tick;
     end_cb = m_options.on_wait_end;
     snap = m_progress;
+    LimitCpusLocked(true);
     SendLineLocked(std::string("need ") + rel_name);
   }
   if (cb)
@@ -339,6 +366,7 @@ bool PackManager::EnsurePack(const char *rel_name) {
     } else {
       m_cv.wait(lock, done);
     }
+    LimitCpusLocked(false);
     cancelled = m_wait_cancelled;
     ok = !cancelled &&
          (m_built_packs.contains(key) || (m_progress.ready && !m_failed_packs.contains(key)));

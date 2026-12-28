@@ -68,6 +68,8 @@ struct InitOptions
   std::string gpu_source = "--gpu";
   // Runs first on the GPU thread (dual-core only), e.g. to choose its CPU core.
   std::function<void()> on_gpu_thread_start;
+  // Runs on a shader compiler thread before each shader; must be quick.
+  void (*before_shader_compile)() = nullptr;
   // Precompile run: Init compiles every known pipeline (shader caches, .uidcache and
   // .uberuidcache in <user_dir>/Cache) and returns when all are done, also without a window.
   // `shader_progress(completed, total)` is then called about 30 times a second instead of

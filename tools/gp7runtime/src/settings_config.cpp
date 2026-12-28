@@ -271,8 +271,8 @@ void ApplyPerformancePreset(SettingsValues &values, PerformancePreset preset) {
       values.resolution = "640x528";
       values.antialiasing = "none";
       values.anisotropic_filtering = "default";
-      values.frame_rate_cap = 30;
-      values.shader_mode = "async_skip";
+      values.frame_rate_cap = 60;  // a cap of 30 skips frames on screen, not CPU work
+      values.shader_mode = "hybrid";
       break;
     case PerformancePreset::Balanced: {
       const SettingsValues def = DefaultSettingsValues();
@@ -303,8 +303,8 @@ void ApplyPerformancePreset(SettingsValues &values, PerformancePreset preset) {
 
 std::optional<PerformancePreset> DetectPerformancePreset(const SettingsValues &values) {
   if (values.resolution == "640x528" && values.antialiasing == "none" &&
-      values.anisotropic_filtering == "default" && values.frame_rate_cap == 30 &&
-      values.shader_mode == "async_skip") {
+      values.anisotropic_filtering == "default" && values.frame_rate_cap == 60 &&
+      values.shader_mode == "hybrid") {
     return PerformancePreset::LowEnd;
   }
   const SettingsValues def = DefaultSettingsValues();

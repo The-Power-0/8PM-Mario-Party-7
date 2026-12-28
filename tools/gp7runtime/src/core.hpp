@@ -51,6 +51,8 @@ public:
                   const std::string &patch_set = {});
   bool HasPatchSet(const std::string &patch_set) const;
   bool SetPatchSet(const std::string &patch_set);
+  // Whether the module can run a patch set's version of main.dol code without coming back.
+  bool ChainsPatchedCode() const { return m_set_patched_chunk && m_dispatch_patched; }
   const StaticRecompModuleDesc *Module() const { return m_module; }
 
   CPUState &Cpu() { return m_cpu; }
@@ -148,7 +150,11 @@ private:
     u32 size;
     RegisterWindow *window;
   };
-  enum ChunkState : u8 { kUnverified, kVerified, kFailed, kVerifiedTb };  // Tb: has an instruction reading the timebase
+  enum ChunkState : u8 { kUnverified, kVerified, kFailed, kVerifiedTb,
+                         kPatched, kPatchedTb };
+  // Verified: as recompiled in the module. Patched: as in the active patch set, whose code
+  // for it the module runs (module_export.c knows 1 and 4). Tb: has an instruction reading
+  // the timebase.
 
   static Core &Of(CPUState *cpu) { return *static_cast<Core *>(cpu->external_user_data); }
   // The cycles the running dispatch has charged so far go to the clock.
@@ -261,6 +267,11 @@ private:
   const StaticRecompModuleDesc *m_module = nullptr;
   std::vector<u8> m_chunk_state;
   std::vector<u64> m_chunk_hashes;
+  std::vector<StaticRecompChunkFn> m_patched_chunks;  // for kPatched and kPatchedTb
+  // The module's exports for them; null in a module from before 0.3.12, which leaves those
+  // chunks kFailed: DispatchSlow runs them.
+  void (*m_set_patched_chunk)(CPUState *, u32, StaticRecompChunkFn) = nullptr;
+  int (*m_dispatch_patched)(CPUState *, u32, StaticRecompChunkFn) = nullptr;
   // The chunk of each 32-byte granule of the module's code, so a dispatch needn't
   // search the chunk table: kNoChunk, kMixedGranule (a chunk edge inside it: search)
   // or the index. Index 0 is m_granule_base.

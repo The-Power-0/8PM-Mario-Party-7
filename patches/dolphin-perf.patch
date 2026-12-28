@@ -1606,10 +1606,10 @@ index 0000000..56db658
 +#endif  // STATICRECOMP_OVERLAY_ABI_H
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
 new file mode 100644
-index 0000000..67e11e4
+index 0000000..265be0d
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.cpp
-@@ -0,0 +1,870 @@
+@@ -0,0 +1,883 @@
 +// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -2151,6 +2151,19 @@ index 0000000..67e11e4
 +  return Lookup::Dispatchable;
 +}
 +
++StaticRecompChunkFn StaticRecompOverlays::FindPatchedMain(u32 address, u32 size, const u8* ram,
++                                                          u32 ram_size)
++{
++  if (!m_library_desc || !HasPatchedCode(address))
++    return nullptr;
++  Linked* const code = FindFixed(address, 0);
++  if (!code || FindChunk(*code, address, ram, ram_size) != Lookup::Dispatchable ||
++      m_current_start != address || m_current_size != size)
++    return nullptr;
++  FillSectionTable(*code);  // the code's own table, and its values never change
++  return m_current_fn;
++}
++
 +std::string StaticRecompOverlays::Describe(u32 address) const
 +{
 +  for (const std::vector<Linked>* list : {&m_linked, &m_fixed})
@@ -2482,10 +2495,10 @@ index 0000000..67e11e4
 +}
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
 new file mode 100644
-index 0000000..e905e54
+index 0000000..7424088
 --- /dev/null
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompOverlays.h
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,195 @@
 +// RecompCore: recompiled REL modules for the StaticRecomp CPU core (opt-in).
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -2585,6 +2598,10 @@ index 0000000..e905e54
 +    }
 +    return false;
 +  }
++  // The active patch set's version of the main executable's code at [address, address + size),
++  // when one chunk covers all of it and guest RAM holds exactly that code. It stays valid
++  // until that code is invalidated or the patch set changes. Null otherwise.
++  StaticRecompChunkFn FindPatchedMain(u32 address, u32 size, const u8* ram, u32 ram_size);
 +  void OnICacheInvalidate(u32 address, u32 length);
 +  // Writes the patches for the main executable. Call it when the core starts to
 +  // run, and again after anything that may have reloaded the executable.
@@ -4108,24 +4125,26 @@ index a73f961..5bb7b57 100644
  
  void ppc_ps_sum0(CPUState* cpu, u8 d, u8 a, u8 c, u8 b) {
 diff --git a/module-template/module.exports b/module-template/module.exports
-index 6a4e9ca..6912bc4 100644
+index 6a4e9ca..84efce2 100644
 --- a/module-template/module.exports
 +++ b/module-template/module.exports
-@@ -8,6 +8,9 @@
+@@ -8,6 +8,11 @@
         already (GXRuntime marks it visibility("default")); only this version
         script was hiding it on Linux. */
      ppc_set_mem_write_journal;
 +    ppc_set_hle_hook;
 +    ppc_set_gather_pipe;
 +    ppc_set_fast_dispatch;
++    ppc_set_patched_chunk;
++    ppc_dispatch_patched;
    local:
      *;
  };
 diff --git a/module-template/module_export.c b/module-template/module_export.c
-index 04bce0b..15ad6f5 100644
+index 04bce0b..f1418a0 100644
 --- a/module-template/module_export.c
 +++ b/module-template/module_export.c
-@@ -76,9 +76,108 @@ void dolrecomp_indirect_dispatch(CPUState* ctx, u32 address)
+@@ -76,9 +76,142 @@ void dolrecomp_indirect_dispatch(CPUState* ctx, u32 address)
      (void)selected_dispatch(ctx, address);
  }
  
@@ -4146,6 +4165,10 @@ index 04bce0b..15ad6f5 100644
 +static u32 g_granule_count = 0;
 +static u16 g_granules[8192];
 +static DolRecompFunction g_chunk_fns[MODULE_CHUNK_RANGE_COUNT];
++// Chunks a patch of the host changed (state 4): its own recompiled version of them. The
++// functions of psmtx_fast.h can still be what they were there.
++static DolRecompFunction g_patched_fns[MODULE_CHUNK_RANGE_COUNT];
++static bool g_patched_math_ok = false;
 +
 +RECOMP_MODULE_EXPORT void ppc_set_fast_dispatch(const u8* chunk_state, u32 num_chunks,
 +                                                const u32* stop_pcs, u32 num_stop_pcs)
@@ -4192,16 +4215,20 @@ index 04bce0b..15ad6f5 100644
 +    g_fast_chunk_state = chunk_state;
 +}
 +
- static int chassis_dispatch(CPUState* ctx, u32 address)
- {
--    return selected_dispatch(ctx, address);
-+    // The host has verified the chunk of `address`. Only with fast dispatch on, so that
-+    // lockstep and single dispatches keep running the recompiled code.
-+    int ok = (g_fast_chunk_state && ctx->host_call == NULL && ctx->pc == address &&
-+              ctx->exception == 0 && FAST_MATH_CALL(ctx, address)) ||
-+        selected_dispatch(ctx, address);
-+    if (!ok || !g_fast_chunk_state || ctx->host_call != NULL)
-+        return ok;
++// The host has verified the code of the chunk in guest memory against what `fn` was made from.
++RECOMP_MODULE_EXPORT void ppc_set_patched_chunk(CPUState* ctx, u32 index, DolRecompFunction fn)
++{
++    if (index >= MODULE_CHUNK_RANGE_COUNT)
++        return;
++    g_patched_fns[index] = fn;
++    g_patched_math_ok = fast_math_intact(ctx);
++}
++
++// Runs verified chunks after the first one for as long as the budget lasts.
++static int chain_chunks(CPUState* ctx)
++{
++    if (!g_fast_chunk_state || ctx->host_call != NULL)
++        return 1;
 +    const u8* states = g_fast_chunk_state;
 +    const u32 base = g_granule_base;
 +    const u32 gcount = g_granule_count;
@@ -4222,20 +4249,46 @@ index 04bce0b..15ad6f5 100644
 +        }
 +        if (pc < s_chunk_ranges[idx].start || pc >= s_chunk_ranges[idx].end)
 +            break;
-+        if (states[idx] != 1u)
++        const bool patched = states[idx] == 4u;
++        if (states[idx] != 1u && !patched)
 +            break;
-+        if (FAST_MATH_CALL(ctx, pc))
++        if ((!patched || g_patched_math_ok) && FAST_MATH_CALL(ctx, pc))
 +            continue;
-+        DolRecompFunction fn = g_chunk_fns[idx];
++        DolRecompFunction fn = patched ? g_patched_fns[idx] : g_chunk_fns[idx];
 +        if (!fn)
 +            break;
 +        fn(ctx);
 +    }
 +    return 1;
++}
++
++// Only with fast dispatch on, so that lockstep and single dispatches keep running the
++// recompiled code.
++static inline bool fast_math_first(CPUState* ctx, u32 address)
++{
++    return g_fast_chunk_state && ctx->host_call == NULL && ctx->pc == address &&
++        ctx->exception == 0 && FAST_MATH_CALL(ctx, address);
++}
++
++// The host has verified the chunk of `address`.
+ static int chassis_dispatch(CPUState* ctx, u32 address)
+ {
+-    return selected_dispatch(ctx, address);
++    if (!fast_math_first(ctx, address) && !selected_dispatch(ctx, address))
++        return 0;
++    return chain_chunks(ctx);
++}
++
++// The same for a chunk given to ppc_set_patched_chunk.
++RECOMP_MODULE_EXPORT int ppc_dispatch_patched(CPUState* ctx, u32 address, DolRecompFunction fn)
++{
++    if (!(g_patched_math_ok && fast_math_first(ctx, address)))
++        fn(ctx);
++    return chain_chunks(ctx);
  }
  
  static void chassis_on_state_loaded(CPUState* ctx)
-@@ -87,8 +186,6 @@ static void chassis_on_state_loaded(CPUState* ctx)
+@@ -87,8 +220,6 @@ static void chassis_on_state_loaded(CPUState* ctx)
      ppc_fpscr_updated(ctx);
  }
  
@@ -4244,7 +4297,7 @@ index 04bce0b..15ad6f5 100644
  static const StaticRecompModuleDesc s_desc = {
      STATICRECOMP_ABI_VERSION,
      GXRUNTIME_CPU_ABI_VERSION,
-@@ -106,14 +203,6 @@ static const StaticRecompModuleDesc s_desc = {
+@@ -106,14 +237,6 @@ static const StaticRecompModuleDesc s_desc = {
      s_chunk_hashes,
  };
  
@@ -4261,10 +4314,10 @@ index 04bce0b..15ad6f5 100644
      return &s_desc;
 diff --git a/module-template/psmtx_fast.h b/module-template/psmtx_fast.h
 new file mode 100644
-index 0000000..0613650
+index 0000000..fe4b65d
 --- /dev/null
 +++ b/module-template/psmtx_fast.h
-@@ -0,0 +1,1190 @@
+@@ -0,0 +1,1338 @@
 +// Native versions of the console library's matrix and vector functions (PSMTX*, PSVEC*)
 +// for the main module of Mario Party 7. Included by module_export.c.
 +//
@@ -4332,29 +4385,57 @@ index 0000000..0613650
 +    FM_VEC_SQUARE_DISTANCE = 0x1020,
 +    FM_VEC_DISTANCE = 0x1048,
 +    FM_MTX_REORDER = 0x16C4,
-+    FM_SIZE = 0x16C8,
++    FM_MTX_RO_MULT_VEC_ARRAY = 0x1710,
++    FM_SIZE = 0x1714,
 +};
 +
 +// Address of PSMTXIdentity while the fast path is on, else an address no code has.
 +static u32 g_fast_math_base = 0xFFFFFFFFu;
 +// Address of the constants {0.0f, 1.0f} PSMTXConcat loads; it stays in r6.
 +static u32 g_fast_math_unit = 0;
++// Hash of the code of all these functions in the original executable.
++static u64 g_fast_math_hash = 0;
++// A function with a chunk edge inside it (the array functions allow for one anyway).
++static u32 g_fast_math_split = 0xFFFFFFFFu;
++
++// Whether guest memory still has the original functions, in chunks that a patch changed
++// somewhere else.
++static bool fast_math_intact(const CPUState* ctx)
++{
++    static const u32 spans[][2] = {
++        {FM_MTX_IDENTITY, 0x67C}, {FM_MTX_MULT_VEC, 0xB34}, {FM_VEC_ADD, 0xE74},
++        {FM_VEC_SQUARE_DISTANCE, 0x109C}, {FM_MTX_REORDER, 0x1828},
++    };
++    const u32 base = g_fast_math_base - 0x80000000u;
++    if (g_fast_math_hash == 0 || base > ctx->ram_size - 0x1828u)
++        return false;
++    u64 hash = 0xCBF29CE484222325ull;  // FNV-1a
++    for (u32 i = 0; i < sizeof(spans) / sizeof(spans[0]); ++i)
++        for (u32 at = spans[i][0]; at < spans[i][1]; ++at)
++            hash = (hash ^ ctx->ram[base + at]) * 0x100000001B3ull;
++    return hash == g_fast_math_hash;
++}
 +
 +static void fast_math_init(void)
 +{
 +    const char* off = getenv("GP7_NO_FAST_MATH");
 +    g_fast_math_base = 0xFFFFFFFFu;
++    g_fast_math_hash = 0;
 +    if (off && off[0] && off[0] != '0')
 +        return;
 +    if (strcmp(MODULE_GAME_ID, "GP7E01") == 0) {
 +        g_fast_math_base = 0x800A6DF0u;
 +        g_fast_math_unit = 0x802F26A8u;
++        g_fast_math_hash = 0xA3E8619C07F9A2C5ull;
 +    } else if (strcmp(MODULE_GAME_ID, "GP7P01") == 0) {
 +        g_fast_math_base = 0x800ABD3Cu;
 +        g_fast_math_unit = 0x80315468u;
++        g_fast_math_hash = 0x633148C643F724B1ull;
 +    } else if (strcmp(MODULE_GAME_ID, "GP7J01") == 0) {
 +        g_fast_math_base = 0x800A737Cu;
 +        g_fast_math_unit = 0x802F34A8u;
++        g_fast_math_hash = 0x560BBE37E7F02B44ull;
++        g_fast_math_split = FM_MTX_TRANS;
 +    }
 +}
 +
@@ -5080,6 +5161,113 @@ index 0000000..0613650
 +    return (int)cycles;
 +}
 +
++// Registers f<reg> = the pair at p, as psq_l leaves it for any bits
++FM_INLINE void fm_load_pair(CPUState* ctx, u32 reg, const u8* p)
++{
++    ctx->fpr[reg] = f64_value(convert_to_double(read_be32(p)));
++    ctx->ps1[reg] = f64_value(convert_to_double(read_be32(p + 4)));
++}
++
++// PSMTXROMultVecArray(reordered matrix, src, dst, count). The original works on two vectors
++// at a time, the next two loaded ahead, so it reads past the end of src and leaves results
++// of that in registers. This does all but the last round (or as many as the cycles until the
++// next event allow) and stops at the head of the original's loop, whose code does the rest.
++FM_INLINE int fm_ro_mult_vec_array(CPUState* ctx)
++{
++    enum { START = 38, ROUND = 20, LOOP = 0x1710 + 0x94, BLOCK = 16 };
++    const u32 count = ctx->gpr[6];
++    const u32 loops = (count - 1u) >> 1;  // the first pair comes before the loop
++    const s64 room = ctx->downcount - ctx->cycle_budget - START - 1;
++    if (count < 5u || count > 0x10000u || room < ROUND)
++        return 0;
++    // Pairs 0 to `rounds` are computed here, the last of them still to be stored
++    u32 rounds = loops - 1u;
++    if (room / ROUND < (s64)rounds)
++        rounds = (u32)(room / ROUND);
++
++    const u8* pm = fm_ptr(ctx, ctx->gpr[3], 48);
++    const u32 size = 24u * (rounds + 2u);
++    const u8* src = fm_ptr(ctx, ctx->gpr[4], size);
++    u8* dst = fm_ptr(ctx, ctx->gpr[5], size);
++    u8* frame = fm_ptr(ctx, ctx->gpr[1] - 64u, 64);
++    if (!pm || !src || !dst || !frame || !fm_same_or_apart(src, dst, size) ||
++        !fm_apart(frame, 64, pm, 48) || !fm_apart(frame, 64, src, size) ||
++        !fm_apart(frame, 64, dst, size))
++        return 0;
++
++    // Four columns of three; the original has 1.0 as the fourth value of each
++    FastCheck check = fm_check_start();
++    const FV4 one = fm_splat(1.0f);
++    FV4 col[4];
++    for (int i = 0; i < 4; ++i) {
++        col[i] = fm_load3(pm + 12 * i);
++        fm_result(&check, col[i]);
++        col[i] = FM_SHUF(col[i], one, 0, 1, 2, 4);
++    }
++    if (!fm_ok(&check))
++        return 0;
++
++    FV4 out[2 * BLOCK];
++    FV4 last[2];
++    u32 done = 0;  // pairs
++    while (done <= rounds) {
++        const u32 pairs = rounds + 1u - done < BLOCK ? rounds + 1u - done : BLOCK;
++        check = fm_check_start();
++        for (u32 i = 0; i < 2u * pairs; ++i) {
++            const FV4 v = fm_load3(src + 24u * done + 12u * i);
++            const FV4 s0 = fm_fma(col[0], FM_SHUF(v, v, 0, 0, 0, 0), col[3]);
++            const FV4 s1 = fm_fma(col[1], FM_SHUF(v, v, 1, 1, 1, 1), s0);
++            out[i] = fm_fma(col[2], FM_SHUF(v, v, 2, 2, 2, 2), s1);
++            fm_small(&check, v);
++            fm_small(&check, s0);
++            fm_small(&check, s1);
++            fm_result(&check, out[i]);
++        }
++        if (!fm_ok(&check)) {
++            if (done < 2u)
++                return 0;
++            break;  // the original's code goes on from here
++        }
++        if (done == 0) {
++            write_be32(frame, ctx->gpr[1]);
++            for (u32 i = 0; i < 5u; ++i)
++                fm_spill(ctx, frame, 8u + 8u * i, 14u + i);
++        }
++        // The last pair is stored early; the original stores the same once more
++        for (u32 i = 0; i < 2u * pairs; ++i)
++            fm_store3(dst + 24u * done + 12u * i, out[i]);
++        last[0] = out[2u * pairs - 2u];
++        last[1] = out[2u * pairs - 1u];
++        done += pairs;
++    }
++    rounds = done - 1u;
++
++    FM_SET(ctx, 0, col[0], 0, 1);
++    FM_SET(ctx, 1, col[0], 2, 3);
++    FM_SET(ctx, 2, col[1], 0, 1);
++    FM_SET(ctx, 3, col[1], 2, 3);
++    FM_SET(ctx, 4, col[2], 0, 1);
++    FM_SET(ctx, 5, col[2], 2, 3);
++    FM_SET(ctx, 6, col[3], 0, 1);
++    FM_SET(ctx, 7, col[3], 2, 3);
++    fm_load_pair(ctx, 8, src + 24u * done);
++    fm_load_pair(ctx, 9, src + 24u * done + 8u);
++    fm_load_pair(ctx, 10, src + 24u * done + 16u);
++    // f11 to f14 are set before they are read in every round
++    FM_SET(ctx, 15, last[0], 0, 1);
++    FM_SET(ctx, 16, last[0], 2, 3);
++    FM_SET(ctx, 17, last[1], 0, 1);
++    FM_SET(ctx, 18, last[1], 2, 3);
++    ctx->gpr[1] -= 64u;
++    ctx->gpr[4] += 40u + 24u * rounds;
++    ctx->gpr[5] += 24u * rounds - 4u;
++    ctx->gpr[7] = loops;
++    ctx->ctr = loops - rounds;
++    ctx->downcount -= START + ROUND * (s64)rounds;
++    ctx->pc = g_fast_math_base + LOOP;
++    return -1;
++}
++
 +FM_INLINE int fm_reorder(CPUState* ctx)
 +{
 +    const u8* src = fm_ptr(ctx, ctx->gpr[3], 48);
@@ -5405,6 +5593,11 @@ index 0000000..0613650
 +        (ctx->fpscr & 0xFBu) != 0 || ctx->reserve_valid)
 +        return false;
 +
++    // The original can stop at the chunk edge for an interrupt
++    if (ctx->pc - g_fast_math_base == g_fast_math_split &&
++        ctx->downcount - 16 <= ctx->cycle_budget)
++        return false;
++
 +    int cycles;
 +    switch (ctx->pc - g_fast_math_base) {
 +    case FM_MTX_IDENTITY: cycles = fm_identity(ctx); break;
@@ -5431,6 +5624,7 @@ index 0000000..0613650
 +    case FM_VEC_SQUARE_DISTANCE: cycles = fm_vec_distance(ctx, false); break;
 +    case FM_VEC_DISTANCE: cycles = fm_vec_distance(ctx, true); break;
 +    case FM_MTX_REORDER: cycles = fm_reorder(ctx); break;
++    case FM_MTX_RO_MULT_VEC_ARRAY: cycles = fm_ro_mult_vec_array(ctx); break;
 +    default: return false;
 +    }
 +    if (cycles == 0)
@@ -5438,6 +5632,8 @@ index 0000000..0613650
 +#if defined(MODULE_FAST_MATH_COUNT)
 +    ++g_fast_math_hits;
 +#endif
++    if (cycles < 0)  // it goes on in the original's code
++        return true;
 +    ctx->downcount -= cycles;
 +    ctx->pc = ctx->lr & ~3u;
 +    return true;
@@ -5450,8 +5646,50 @@ index 0000000..0613650
 +#else
 +
 +static void fast_math_init(void) {}
++static bool fast_math_intact(const CPUState* ctx)
++{
++    (void)ctx;
++    return false;
++}
 +#define FAST_MATH_CALL(ctx, address) 0
 +
 +#endif
 +
 +#endif /* MODULE_PSMTX_FAST_H */
+diff --git a/Source/Core/VideoCommon/AsyncShaderCompiler.h b/Source/Core/VideoCommon/AsyncShaderCompiler.h
+index ffcca0c..e6d82be 100644
+--- a/Source/Core/VideoCommon/AsyncShaderCompiler.h
++++ b/Source/Core/VideoCommon/AsyncShaderCompiler.h
+@@ -62,6 +62,10 @@ public:
+   bool HasWorkerThreads() const;
+   void StopWorkerThreads();
+ 
++  // Called on the worker thread before every work item, e.g. to choose its CPUs. Set it before
++  // the threads start.
++  static void SetBeforeWorkCallback(void (*callback)()) { s_before_work = callback; }
++
+ protected:
+   virtual bool WorkerThreadInitMainThread(void** param);
+   virtual bool WorkerThreadInitWorkerThread(void* param);
+@@ -71,6 +75,8 @@ private:
+   void WorkerThreadEntryPoint(void* param);
+   void WorkerThreadRun();
+ 
++  static inline void (*s_before_work)() = nullptr;
++
+   Common::Flag m_exit_flag;
+   Common::Event m_init_event;
+ 
+diff --git a/Source/Core/VideoCommon/AsyncShaderCompiler.cpp b/Source/Core/VideoCommon/AsyncShaderCompiler.cpp
+index 83eaa2e..83ff8c8 100644
+--- a/Source/Core/VideoCommon/AsyncShaderCompiler.cpp
++++ b/Source/Core/VideoCommon/AsyncShaderCompiler.cpp
+@@ -239,6 +239,8 @@ void AsyncShaderCompiler::WorkerThreadRun()
+       m_pending_work.erase(iter);
+       pending_lock.unlock();
+ 
++      if (s_before_work)
++        s_before_work();
+       if (item->Compile())
+       {
+         std::lock_guard completed_guard(m_completed_work_lock);

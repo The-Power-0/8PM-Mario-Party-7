@@ -141,6 +141,7 @@ public:
     }
     options.dual_core = gpu_thread;
     options.on_gpu_thread_start = [] { PlaceThisThread(ThreadRole::Gpu); };
+    options.before_shader_compile = KeepThisThreadOffGameCores;
     m_host.SetVsync(graphics.vsync);
     if (!gp7video::Init(m_host, options))
       return false;

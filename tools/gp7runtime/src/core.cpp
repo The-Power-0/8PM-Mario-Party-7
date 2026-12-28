@@ -121,6 +121,11 @@ bool Core::LoadModule(const std::string &path, const std::string &overlays,
   }
   m_module = desc;
   m_chunk_state.assign(desc->num_chunk_ranges, kUnverified);
+  m_patched_chunks.assign(desc->num_chunk_ranges, nullptr);
+  m_set_patched_chunk = reinterpret_cast<decltype(m_set_patched_chunk)>(
+      m_library.GetSymbolAddress("ppc_set_patched_chunk"));
+  m_dispatch_patched = reinterpret_cast<decltype(m_dispatch_patched)>(
+      m_library.GetSymbolAddress("ppc_dispatch_patched"));
   m_chunk_hashes.assign(desc->chunk_hashes, desc->chunk_hashes + desc->num_chunk_ranges);
   BuildChunkGranules();
   std::fprintf(stderr, "[native] module loaded: %s entry=0x%08X\n", path.c_str(),
@@ -785,6 +790,15 @@ void Core::VerifyChunk(u32 index) {
   m_chunk_state[index] = hash == m_chunk_hashes[index]
                              ? (ReadsTimebase(bytes, chunk.end - chunk.start) ? kVerifiedTb : kVerified)
                              : kFailed;
+  if (m_chunk_state[index] == kFailed && m_set_patched_chunk && m_dispatch_patched) {
+    if (const StaticRecompChunkFn fn = m_overlays.FindPatchedMain(
+            chunk.start, chunk.end - chunk.start, Ram(), RamSize())) {
+      m_patched_chunks[index] = fn;
+      m_set_patched_chunk(&m_cpu, index, fn);
+      m_chunk_state[index] =
+          ReadsTimebase(bytes, chunk.end - chunk.start) ? kPatchedTb : kPatched;
+    }
+  }
   if (m_chunk_state[index] == kFailed && !m_overlays.HasPatchedCode(chunk.start))
     std::fprintf(stderr, "[native] code at 0x%08X-0x%08X differs from the module\n", chunk.start,
                  chunk.end);
@@ -802,6 +816,8 @@ inline bool Core::Dispatch(u32 pc) {
       PublishTimebase();
       return m_module->dispatch(&m_cpu, pc) != 0;
     }
+    if (state == kPatched)
+      return m_dispatch_patched(&m_cpu, pc, m_patched_chunks[index]) != 0;
   }
   StopLocalJumpsHere();
   return DispatchSlow(pc, index);
@@ -821,6 +837,10 @@ bool Core::DispatchSlow(u32 pc, int index) {
       if (state == kVerifiedTb)
         PublishTimebase();
       return m_module->dispatch(&m_cpu, pc) != 0;
+    }
+    if (state == kPatched || state == kPatchedTb) {
+      PublishTimebase();
+      return m_dispatch_patched(&m_cpu, pc, m_patched_chunks[index]) != 0;
     }
   }
   if (!m_overlays.IsLoaded())
@@ -1392,7 +1412,7 @@ int Core::Run(const RunOptions &options) {
       const int chunk = pc >= 0x80000000u ? ChunkIndex(pc) : -1;
       const char *where = "outside the main DOL and every recompiled REL";
       if (chunk >= 0)
-        where = (m_chunk_state[chunk] == kVerified || m_chunk_state[chunk] == kVerifiedTb) ? "the main DOL (no function there)"
+        where = (m_chunk_state[chunk] != kFailed && m_chunk_state[chunk] != kUnverified) ? "the main DOL (no function there)"
                                                   : "the main DOL (its code differs from the recompiled one)";
       else if (m_overlays.IsLoaded()) {
         const auto lookup = m_overlays.Find(pc, m_cpu.msr, Ram(), RamSize());

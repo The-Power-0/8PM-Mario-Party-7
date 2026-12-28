@@ -53,8 +53,8 @@ void TestDefaultsAndPresets() {
   CHECK(v.resolution == "640x528");
   CHECK(v.antialiasing == "none");
   CHECK(v.anisotropic_filtering == "default");
-  CHECK(v.frame_rate_cap == 30);
-  CHECK(v.shader_mode == "async_skip");
+  CHECK(v.frame_rate_cap == 60);
+  CHECK(v.shader_mode == "hybrid");
   CHECK(gp7::DetectPerformancePreset(v) == gp7::PerformancePreset::LowEnd);
 
   gp7::ApplyPerformancePreset(v, gp7::PerformancePreset::High);

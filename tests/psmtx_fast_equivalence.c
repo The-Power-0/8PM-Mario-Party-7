@@ -4,7 +4,11 @@
 //
 //   zig cc -O2 -march=native -I<GXRuntime/include> -I<folder of StaticRecompABI.h>
 //       tests/psmtx_fast_equivalence.c -o psmtx_test.exe
-//   psmtx_test.exe <gGP7E01_recomp.dll> [iterations per function and input class]
+//   psmtx_test.exe <gGP7E01_recomp.dll, GP7P01 or GP7J01> [iterations per function and input class]
+//
+// It also compares where the module first gives control back to the host, because the host
+// delivers interrupts there. With "patched" as the third argument every chunk runs as one
+// that a patch changed (ppc_dispatch_patched), as with 16:9.
 //
 // The module holds game code, so this isn't part of the automatic tests.
 
@@ -26,6 +30,9 @@
 
 typedef void (*SetFastDispatch)(const u8*, u32, const u32*, u32);
 typedef const StaticRecompModuleDesc* (*GetModule)(void);
+typedef void (*ChunkFunction)(CPUState*);
+typedef void (*SetPatchedChunk)(CPUState*, u32, ChunkFunction);
+typedef int (*DispatchPatched)(CPUState*, u32, ChunkFunction);
 
 enum { WINDOW = 0x4000, BASE = 0x80500000, STACK = 0x80503000, RETURN = 0x80003100 };
 
@@ -60,6 +67,7 @@ static const Function s_functions[] = {
     {"PSVECSquareDistance", 0x1020, 0},
     {"PSVECDistance", 0x1048, 0},
     {"PSMTXReorder", 0x16C4, 0},
+    {"PSMTXROMultVecArray", 0x1710, 3},
 };
 
 static const char* const s_classes[] = {"game-like", "wide", "small integers and zeros",
@@ -108,14 +116,35 @@ static const StaticRecompModuleDesc* s_module;
 static SetFastDispatch s_set;
 static u8 s_states[65536];
 static const u32* s_hits;
+static bool s_patched;
+static SetPatchedChunk s_set_patched;
+static DispatchPatched s_dispatch_patched;
+static CPUState s_first[2];  // when control first came back
+
+// Stands for a patched version of a chunk: the module's own code for it.
+static void original_chunk(CPUState* cpu)
+{
+    s_set(NULL, 0, NULL, 0);
+    s_module->dispatch(cpu, cpu->pc);
+    const u32 stop = RETURN;
+    s_set(s_states, s_module->num_chunk_ranges, &stop, 1);
+}
 
 static void run(CPUState* cpu, bool fast)
 {
     const u32 stop = RETURN;
     SET_ENV("GP7_NO_FAST_MATH", fast ? "0" : "1");
     s_set(s_states, s_module->num_chunk_ranges, &stop, 1);
-    for (int i = 0; cpu->pc != RETURN && !cpu->exception && i < 1000; ++i)
-        s_module->dispatch(cpu, cpu->pc);
+    if (s_patched)
+        s_set_patched(cpu, 0, original_chunk);
+    for (int i = 0; cpu->pc != RETURN && !cpu->exception && i < 1000; ++i) {
+        if (s_patched)
+            s_dispatch_patched(cpu, cpu->pc, original_chunk);
+        else
+            s_module->dispatch(cpu, cpu->pc);
+        if (i == 0)
+            s_first[fast] = *cpu;
+    }
 }
 
 int main(int argc, char** argv)
@@ -145,20 +174,52 @@ int main(int argc, char** argv)
 #endif
     if (!s_hits)
         printf("module built without -DMODULE_FAST_MATH_COUNT: no shares\n");
+#if defined(_WIN32)
+    s_set_patched = (SetPatchedChunk)(void*)GetProcAddress(lib, "ppc_set_patched_chunk");
+    s_dispatch_patched = (DispatchPatched)(void*)GetProcAddress(lib, "ppc_dispatch_patched");
+#else
+    s_set_patched = (SetPatchedChunk)dlsym(lib, "ppc_set_patched_chunk");
+    s_dispatch_patched = (DispatchPatched)dlsym(lib, "ppc_dispatch_patched");
+#endif
+    s_patched = argc > 3 && strcmp(argv[3], "patched") == 0;
     s_module = get();
     memset(s_states, 1, sizeof(s_states));
     u32 library = 0x800A6DF0u, r2 = 0x802FBDC0u, unit = 0x802F26A8u;
-    if (strcmp(s_module->game_id, "GP7E01") != 0) {
-        printf("only for the US version\n");
+    if (strcmp(s_module->game_id, "GP7P01") == 0) {
+        library = 0x800ABD3Cu;
+        r2 -= 8u;  // the constants are 8 further from r2, whose value doesn't matter
+        unit = 0x80315468u;
+    } else if (strcmp(s_module->game_id, "GP7J01") == 0) {
+        library = 0x800A737Cu;
+        r2 -= 8u;
+        unit = 0x802F34A8u;
+    } else if (strcmp(s_module->game_id, "GP7E01") != 0) {
+        printf("not for %s\n", s_module->game_id);
         return 2;
     }
 
     s_ram = calloc(1, GC_MAIN_RAM_SIZE);
+    if (s_patched) {  // the functions are checked against the real code
+        FILE* dol = argc > 4 ? fopen(argv[4], "rb") : NULL;
+        u8 head[0xD8];
+        if (!dol || fread(head, 1, sizeof(head), dol) != sizeof(head)) {
+            printf("\"patched\" needs main.dol as the fourth argument\n");
+            return 2;
+        }
+        for (int i = 0; i < 7; ++i) {
+            const u32 size = read_be32(head + 0x90 + 4 * i);
+            fseek(dol, (long)read_be32(head + 4 * i), SEEK_SET);
+            if (size && fread(s_ram + (read_be32(head + 0x48 + 4 * i) - 0x80000000u), 1, size, dol) != size)
+                return 2;
+        }
+        fclose(dol);
+    }
     // The constants the functions read
-    write_be32(s_ram + r2 - 0x7144u - 0x80000000u, bits_of(0.0f));
-    write_be32(s_ram + r2 - 0x7148u - 0x80000000u, bits_of(1.0f));
-    write_be32(s_ram + r2 - 0x7114u - 0x80000000u, bits_of(0.5f));
-    write_be32(s_ram + r2 - 0x7110u - 0x80000000u, bits_of(3.0f));
+    const u32 k = r2 - (strcmp(s_module->game_id, "GP7E01") == 0 ? 0x7148u : 0x7140u);
+    write_be32(s_ram + k + 0x04u - 0x80000000u, bits_of(0.0f));
+    write_be32(s_ram + k - 0x80000000u, bits_of(1.0f));
+    write_be32(s_ram + k + 0x34u - 0x80000000u, bits_of(0.5f));
+    write_be32(s_ram + k + 0x38u - 0x80000000u, bits_of(3.0f));
     write_be32(s_ram + unit + 4u - 0x80000000u, bits_of(1.0f));
     u8* window = s_ram + (BASE - 0x80000000u);
     static u8 before[WINDOW], slow[WINDOW];
@@ -224,7 +285,7 @@ int main(int argc, char** argv)
                 cpu->gpr[4] = p[1];
                 cpu->gpr[5] = p[2];
                 if (fn->array)
-                    cpu->gpr[6] = (u32)fn->array + rnd() % 14u;
+                    cpu->gpr[6] = (u32)fn->array + rnd() % (rnd() % 4 ? 14u : 70u);
                 cpu->pc = library + fn->offset;
                 cpu->lr = RETURN;
                 cpu->cr = rnd();
@@ -264,6 +325,8 @@ int main(int argc, char** argv)
                     what = "FPSCR";
                 else if (memcmp(&a, &b, sizeof(a)) != 0)
                     what = "other registers";
+                else if (memcmp(&s_first[0], &s_first[1], sizeof(a)) != 0)
+                    what = "states at the first return to the host";
                 if (what && strstr(what, "float")) {
                     for (int i = 0; i < 32 && bad == 0; ++i)
                         if (memcmp(&a.fpr[i], &b.fpr[i], 8) || memcmp(&a.ps1[i], &b.ps1[i], 8))

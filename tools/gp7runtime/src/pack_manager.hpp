@@ -75,6 +75,9 @@ private:
   bool StartLocked(const std::string &first_need = {});
   void ReapLocked();
   void SendLineLocked(const std::string &line);
+  // Keeps the builder and its compilers off the guest and GPU threads' cores while it works
+  // in the background; `game_waits`: the game is stopped until a pack is ready.
+  void LimitCpusLocked(bool game_waits);
   void ReaderLoop();
   void HandleLine(const std::string &line);
   static std::string LowerStem(const char *rel_name);
