@@ -69,3 +69,19 @@ Read [architecture and QA](docs/8PM-ARCHITECTURE.md) for implementation details,
 ## License and credits
 
 GPL-3.0, as inherited from Vyzroh/mp7-recomp. Retains upstream and third-party notices; see LICENSE and bundled notices. Research reference: [Mario Party 7 decompilation](https://github.com/mariopartyrd/marioparty7). The 8PM changes are host-side original controller and portability infrastructure, not distributed decompiled game assets or game binaries. Mario Party is the property of its respective owners. This project is unofficial.
+
+
+## Automated validation (alpha.5)
+
+Run `8PM-Validate.bat` from an already compiled portable installation, or in PowerShell:
+
+```powershell
+.\8PM-Validate.ps1 -Quick
+.\8PM-Validate.ps1
+```
+
+The default suite covers the main menu, one board, five ordinary minigames and all twelve native eight-player minigames. Use `-Targets m707dll,m777dll` for a smaller custom suite. If your local PowerShell policy blocks scripts, launch with `powershell -NoProfile -ExecutionPolicy Bypass -File .\8PM-Validate.ps1 -Quick` (process-local only). No phones or QR Controller are needed. Leave the test windows alone.
+
+The diagnostic host claims eight SDL virtual devices in the actual lobby, validates routing, synthetic roster handoff, manual ownership and disconnect/reclaim, then boots the real locally compiled game with an isolated profile. It tries START (and A fallback) in the instruction overlay. PASS requires an actual observed target overlay lasting at least 300 guest fields, guest PADRead samples for every seat against all four ports, and a clean host exit. Standard minigames expect only the active partner to control a full pad. The Null renderer avoids requiring graphics performance. Each case has a wall-clock deadline. The ZIP in `8PM-Validation-Reports` includes per-case logs and JSON summaries only; test profiles are separate. A failure is never silently treated as a pass.
+
+This is a direct-start regression harness, not proof of full gameplay, visual correctness, phone transport, network latency, or a natural board-to-minigame handoff. SDL virtual foreground/background results are distinct from real QR device tests. Run setup to finish compiling overlay packs before validation.

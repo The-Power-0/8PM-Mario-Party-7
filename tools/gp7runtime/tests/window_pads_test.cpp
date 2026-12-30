@@ -233,6 +233,20 @@ int main(int argc, char **) {
   CHECK(window->Pad(0).stickX==255 && window->Pad(0).substickX==255);
   for (auto id:phones) SDL_DetachVirtualJoystick(id);
   window.reset();
+  // Exercise the automated validator using a fixture overlay. No retail
+  // game is required in CI; the installed host must prove the live overlay.
+  window=gp7::Window::Open("8PM validation fixture",320,240,false,
+      gp7::DefaultControlBindings(),true,true,gp7::DisplayOutput::Desktop,"m707dll");
+  if (!window) { std::printf("validator preflight failed\n"); return 2; }
+  for (int i=0;i<3;++i) window->ObservePartyScene({3,gp7::party::SceneMode::Split,"m707dll"});
+  bool complete=false;
+  for (unsigned field=1;field<=350;++field) {
+    if (window->ValidationTick(field)) { complete=true; break; }
+    PumpAll(*window);
+    for (int port=0;port<4;++port) window->ValidationGuestPad(port,window->Pad(port));
+  }
+  CHECK(complete && window->ValidationReport());
+  window.reset();
   SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
   std::printf(s_failed ? "%d checks failed\n" : "PASS\n", s_failed);
   return s_failed != 0;

@@ -318,6 +318,10 @@ void NativeHost::OnField(void *context, u64 field) {
         self->m_core.RamSize(), {a.overlay_table,a.current_overlay}));
     self->m_window->ObservePartyRoster(party::ReadRoster(self->m_core.Ram(),
         self->m_core.RamSize(),a.player_config));
+    if (self->m_window->ValidationTick(field)) {
+      HostLog::Get().SetExitReason("8PM validation finished");
+      self->m_core.RequestStop();
+    }
   }
   if (self->m_window && !self->m_window->Pump()) {
     std::fprintf(stderr, "[native] the window was closed\n");
@@ -404,6 +408,7 @@ GCPadStatus NativeHost::PadStatus(u32 port, bool) {
     if (m_start_buttons & PAD_BUTTON_A)
       status.analogA = 0xFF;
   }
+  if (m_window) m_window->ValidationGuestPad(static_cast<int>(port),status);
   return status;
 }
 

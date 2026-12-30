@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "party_input.hpp"
 #include "party_scene.hpp"
+#include "party_validation.hpp"
 #include "../../mp7_update_policy.hpp"
 #include <chrono>
 #include <random>
@@ -19,6 +20,28 @@ struct Pad {
 constexpr std::uint16_t L=0x40, R=0x20, A=0x100, B=0x200;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 int main() {
+  CHECK(ValidTarget("menu") && ValidTarget("m707dll") && ValidTarget("w01dll"));
+  CHECK(!ValidTarget("m701") && !ValidTarget("../menu") && !ValidTarget("mA01dll"));
+  CHECK(ScheduledProbe(29,false).seat==-1 && ScheduledProbe(30,false).seat==0);
+  CHECK(ScheduledProbe(38,false).seat==-1 && ScheduledProbe(42,false).seat==1);
+  CHECK(ScheduledProbe(114,false).seat==7 && ScheduledProbe(126,false).seat==0);
+  CHECK(!ScheduledProbe(30,true).button);
+  for (auto owner:{Owner::Split,Owner::Left,Owner::Right}) {
+    for (bool menu:{false,true}) {
+      if (menu && owner!=Owner::Split) continue;
+      for(int seat=0;seat<8;++seat) for(int port=0;port<4;++port) {
+        Pad l{},r{}; l.isConnected=r.isConnected=true;
+        if(seat/2==port) {
+          auto& active=seat%2?r:l;
+          active.stickX=255; active.button=A|L; active.triggerLeft=255;
+        }
+        auto composed=menu?ComposeMenu(l,r,L,R):Compose(l,r,owner,L,R);
+        CHECK(MatchesProbe(composed,port,{seat,true,true},owner,menu,A,L,R));
+        composed.stickY=0;
+        CHECK(!MatchesProbe(composed,port,{seat,true,true},owner,menu,A,L,R));
+      }
+    }
+  }
   Seats seats;
   CHECK(seats.Count()==0 && seats.FirstEmpty()==0);
   for(int i=0;i<8;++i) CHECK(seats.Assign(i, 100+i));

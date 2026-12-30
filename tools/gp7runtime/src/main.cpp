@@ -47,6 +47,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -66,6 +67,7 @@
 #include <mach-o/dyld.h>
 #endif
 
+#include "party_validation.hpp"
 #include "audio_gp7.hpp"
 #include "Common/MsgHandler.h"
 #include "boot.hpp"
@@ -152,6 +154,7 @@ int Usage(std::FILE *out = stderr) {
                "       [--native-io <parts>] [--user-dir <folder>] [--save-dir <folder>] [--seconds <n>]\n"
                "       (--save-dir is the folder that contains GC/; defaults to --user-dir)\n"
                "       [--8pm] (local eight-controller team lobby; not netplay)\n"
+               "       [--8pm-validate] (eight virtual devices; requires --start-at and a fresh --user-dir)\n"
                "       [--display-output desktop|4k60|4k120] [--hd-textures | --no-hd-textures]\n"
                "       [--prefetch-hd-textures | --no-prefetch-hd-textures] (local Dolphin texture pack)\n"
                "       [--deterministic] [--rtc <seconds since 2000>] [--pace]\n"
@@ -529,19 +532,31 @@ std::filesystem::path WideOption(const wchar_t *flag) {
 int main(int argc, char **argv) {
   // The log needs the user folder, so look for it before the real parsing.
   std::string user_dir, command_line;
-  bool is_precompile_shaders = false;
+  bool is_precompile_shaders = false, validation_requested=false;
   for (int i = 1; i < argc; ++i) {
     command_line += std::string(" ") + argv[i];
     if (std::string_view(argv[i]) == "--user-dir" && i + 1 < argc)
       user_dir = argv[i + 1];
     else if (std::string_view(argv[i]) == "--precompile-shaders")
       is_precompile_shaders = true;
+    else if (std::string_view(argv[i]) == "--8pm-validate") validation_requested=true;
   }
 #ifdef _WIN32
   const std::filesystem::path user_dir_path = WideOption(L"--user-dir").empty() ? std::filesystem::path(user_dir) : WideOption(L"--user-dir");
 #else
   const std::filesystem::path user_dir_path = user_dir;
 #endif
+  if (validation_requested) {
+    std::error_code ec;
+    // Fail before opening the log in a normal profile. The runner deliberately
+    // supplies a new, empty directory for each case.
+    if (user_dir_path.empty() || (std::filesystem::exists(user_dir_path,ec) &&
+        (!std::filesystem::is_directory(user_dir_path,ec) ||
+         !std::filesystem::is_empty(user_dir_path,ec))) || ec) {
+      std::fprintf(stderr,"[validation] requires a new empty --user-dir; existing profile was not changed\n");
+      return kCouldNotStart;
+    }
+  }
   if (!user_dir_path.empty()) {
     std::error_code ec;
     const std::filesystem::path user = std::filesystem::absolute(user_dir_path, ec);
@@ -598,7 +613,7 @@ int Run(int argc, char **argv) {
   bool windowed = false, unthrottled = false, gpu_thread = true;
   bool headless_set = false, seconds_set = false, deterministic_flag = false, netplay_check_set = false;
   bool force_settings = false, skip_settings = false;
-  bool party_mode = false;
+  bool party_mode = false, party_validation=false;
   std::string display_output_flag;
   int hd_textures_flag = -1, prefetch_hd_flag = -1;
   bool no_mic = false, no_mic_set = false;
@@ -667,6 +682,7 @@ int Run(int argc, char **argv) {
     else if (arg == "--fullscreen") fullscreen_flag = 1;
     else if (arg == "--no-fullscreen") fullscreen_flag = 0;
     else if (arg == "--8pm") party_mode = true;
+    else if (arg == "--8pm-validate") party_validation = true;
     else if (arg == "--display-output") {
       display_output_flag = value();
       gp7::DisplayOutput m;
@@ -793,6 +809,30 @@ int Run(int argc, char **argv) {
   const fs::path user_path = user;
 #endif
 
+  if (party_validation) {
+#ifndef GP7RUNTIME_WITH_GP7VIDEO
+    std::fprintf(stderr,"[validation] requires the SDL renderer build\n");
+    return kCouldNotStart;
+#endif
+    if (user_path.empty() || game.empty() || module.empty() || overlays.empty() ||
+        !gp7::party::ValidTarget(start_at) || !script.empty() || !save_dir.empty() ||
+        netplay_on || netplay_menu || netplay_lobby || !load_state_path.empty() ||
+        !scheduled_state_ops.empty() || precompile_shaders || force_settings ||
+        !std::isfinite(run.seconds) || run.seconds<0 || run.seconds>300) {
+      std::fprintf(stderr,"[validation] supply --game, --module, --native-overlays, fresh --user-dir and --start-at; no replay, netplay or save-state flags\n");
+      return kCouldNotStart;
+    }
+    party_mode=true; windowed=true; unthrottled=true;
+    skip_settings=true; fullscreen_flag=0; no_mic=true; no_mic_set=true;
+    mute=true; mute_set=true; video_backend="Null"; gpu_thread=false;
+    run.deterministic=true; deterministic_flag=true;
+    if (!seconds_set || run.seconds==0) run.seconds=90;
+    seconds_set=true;
+    run.watchdog_seconds=30;
+    if (gp7::party::ClassifyOverlay(start_at)==gp7::party::SceneMode::Standard) players=4;
+    else players=8;
+    std::printf("[validation] isolated game run; direct-start target=%s; virtual SDL gamepads\n",start_at.c_str());
+  }
   // The 8PM launcher always provides a local user directory; no implicit
   // write to Documents, even when the folder is relocated.
   if (party_mode && (!windowed || user_path.empty())) {
@@ -1507,7 +1547,8 @@ int Run(int argc, char **argv) {
       // Key and gamepad layout: config.ini [Controls] (local only, never sent to a peer).
       window = gp7::Window::Open("8PM Mario Party 7", wide ? 1280 : 960, 720, fullscreen,
                                  user_path.empty() ? gp7::DefaultControlBindings()
-                                                   : gp7::LoadControlsFromUserDir(user_path), party_mode, true, display_output);
+                                                   : gp7::LoadControlsFromUserDir(user_path), party_mode, true, display_output,
+                                 party_validation ? start_at : std::string{});
       if (!window)
         return kCouldNotStart;
     }
@@ -1713,6 +1754,13 @@ int Run(int argc, char **argv) {
   }
   host.FlushSram();
   host.ShutdownAchievements();
+  if (party_validation && window) {
+    const bool verified=window->ValidationReport();
+    if (result==0 && (!verified || s_alerted)) {
+      gp7::HostLog::Get().SetExitReason("8PM validation incomplete or failed");
+      result=kCouldNotStart;
+    }
+  }
   if (result == gp7::kExitNativeMiss) {
     const std::string file = gp7::HostLog::Get().WriteMissReport(
         core.MissLine(), "game: " + std::string(region.id) + " revision " + std::to_string(region.revision) + "\nmodule: " +
@@ -1760,7 +1808,7 @@ int Run(int argc, char **argv) {
   // launcher shows no error; the [alert] lines stay in Logs/host.log. Headless runs (tests,
   // batches) still fail with 9.
   if (s_alerted && result == 0) {
-    if (windowed) {
+    if (windowed && !party_validation) {
       std::fprintf(stderr, "[native] an alert was raised (see [alert] lines); exit code 0 in a window\n");
       return gp7::kExitOk;
     }

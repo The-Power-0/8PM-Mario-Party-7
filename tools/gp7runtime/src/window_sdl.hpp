@@ -22,7 +22,8 @@ public:
                                       bool fullscreen = false,
                                       const ControlBindings &controls = DefaultControlBindings(),
                                       bool party_mode = false, bool party_lobby = true,
-                                      DisplayOutput display_output = DisplayOutput::Desktop);
+                                      DisplayOutput display_output = DisplayOutput::Desktop,
+                                      const std::string &validation_target = {});
   virtual ~Window() = default;
 
   // The native handle for the renderer (an HWND on Windows), and its kind:
@@ -37,6 +38,10 @@ public:
   virtual bool IsPartyMode() const { return false; }
   virtual void ObservePartyScene(const party::Scene&) {}
   virtual void ObservePartyRoster(const std::optional<party::Roster>&) {}
+  // Diagnostic-only hooks, never used during ordinary play.
+  virtual bool ValidationTick(std::uint64_t) { return false; }
+  virtual void ValidationGuestPad(int, const GCPadStatus&) {}
+  virtual bool ValidationReport() { return false; }
   // The state of a GameCube controller on `port` (0-3), from the last Pump.
   virtual GCPadStatus Pad(int port) = 0;
   // The game's rumble motor for `port` (the pad on that port; none on the keyboard).

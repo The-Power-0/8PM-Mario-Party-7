@@ -317,6 +317,8 @@ def collect_release_files() -> list[tuple[Path, str]]:
         files.append((REPO_ROOT / "config" / "GameSettings" / f"{region}.ini", arc_name))
     controller = "80070001-Custom_Controller-8PM Mario Party 7.html"
     files.append((REPO_ROOT / "controllers" / controller, "controllers/" + controller))
+    for validator in ("8PM-Validate.ps1", "8PM-Validate.bat"):
+        files.append((REPO_ROOT / "tools" / validator, validator))
     return files
 
 

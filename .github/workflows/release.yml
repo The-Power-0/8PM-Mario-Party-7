@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Alpha version (e.g. 0.1.0-alpha.4)'
+        description: 'Alpha version (e.g. 0.1.0-alpha.5)'
         required: true
-        default: '0.1.0-alpha.4'
+        default: '0.1.0-alpha.5'
 
 permissions:
   contents: write
@@ -147,6 +147,13 @@ jobs:
           $moved = Join-Path $env:RUNNER_TEMP "8PM portable relocation test"
           Move-Item $dir $moved
           $dir = $moved
+          foreach ($file in '8PM-Validate.ps1', '8PM-Validate.bat') {
+            if (!(Test-Path (Join-Path $dir $file))) { throw "Missing validator: $file" }
+          }
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $dir '8PM-Validate.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { throw ($errors | Out-String) }
           # Only Windows' own folders on PATH, so DLLs from the runner's tools can't hide a missing one.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           foreach ($exe in 'MP7RecompPrepare.exe', 'MP7NativeHost.exe') {

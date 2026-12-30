@@ -1,11 +1,11 @@
-## 8PM Mario Party 7 — 0.1.0-alpha.4: Smart Handoff & Portable Updates
+## 8PM Mario Party 7 — 0.1.0-alpha.5: Automated Validation
 
-- Experimental game-aware teammate selection for ordinary minigames: remembers eight board characters and resolves the four active characters by port. Falls back to the left seat (or available partner) when the roster cannot be matched; manual HANDOFF and split override remain available.
-- Background SDL gamepad input is enabled by default, including QR Controller virtual pads; keyboard still requires focus.
-- **Update / Repair** in the existing setup executable: choose the existing folder, leave the disc blank, and preserve local data. Unchanged release files are reused; compatible compiled modules and shader caches are retained. Changed recompilation inputs trigger the existing rebuild checks.
-- Added synthetic coverage for roster bounds, participant ownership, handoff, disconnect, scene transitions, and incremental copy/cache rules.
-- Retains the eight-seat lobby, QR layout, 4K/120 Hz output option and local HD texture support.
+- New `8PM-Validate.bat` and `8PM-Validate.ps1` in the portable install. Run the quick or default 19-case suite without any phones or manual gameplay.
+- Eight SDL virtual gamepads pass through the real lobby and routing system. Checks cover seat assignment and readiness, stick/trigger/face-button isolation, synthetic participant selection, manual handoff, reconnect and split restoration.
+- Direct-start runs now require the real requested guest overlay to load and remain loaded, with all eight seat probes observed at the guest PADRead boundary. The instruction-screen driver attempts START and A rather than assuming menu selection starts gameplay.
+- Each case uses a fresh local test profile, a bounded runtime, explicit pass/fail and a compact ZIP report. Existing compiled game modules and saves are retained.
+- The Windows release workflow runs the game-independent routing and SDL virtual-device fixture tests before publishing.
 
-**Experimental:** Actual per-minigame guest roster semantics and background input with real QR Controller phones must still be verified with an owned disc. Standard four-player minigames have not been converted to eight-player games. All game data and textures remain local.
+**Experimental:** These diagnostics do not prove natural board-to-minigame transitions, full minigame completion, graphics/audio, or real QR phone transport. The validator uses a Null renderer and direct-start guest scenarios. Standard four-player minigames still use one active partner per team.
 
-Extract the complete Windows x64 archive. For an existing installation, use **Update / Repair** as described above (back up first). For a fresh installation, select your own supported disc.
+Update existing installations with the portable setup's **Update / Repair** option. Do not recompile identical game inputs unnecessarily. Run setup to finish missing overlay packs before validation; no disc, game files or textures are shipped.

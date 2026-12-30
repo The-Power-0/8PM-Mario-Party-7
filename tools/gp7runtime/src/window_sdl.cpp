@@ -1,5 +1,6 @@
 #include "window_sdl.hpp"
 #include "party_input.hpp"
+#include "party_validation.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -20,6 +21,7 @@ class SdlWindow final : public Window {
 public:
   ~SdlWindow() override {
     ClosePartyDevices();
+    for (auto id:m_validation_ids) if (id) SDL_DetachVirtualJoystick(id);
     if (m_watch_installed)
       SDL_RemoveEventWatch(WindowActivityWatch, this);
     for (SDL_Gamepad *pad : m_pads) {
@@ -38,17 +40,28 @@ public:
   }
 
   bool Start(const std::string &title, int width, int height, bool fullscreen,
-             const ControlBindings &controls, bool party_mode, bool party_lobby, DisplayOutput display_output) {
+             const ControlBindings &controls, bool party_mode, bool party_lobby, DisplayOutput display_output, const std::string& validation_target) {
     m_controls = controls;
     m_base_title = title;
     m_party_mode = party_mode;
     m_display_output = display_output;
+    m_validation_target=validation_target;
+    if (!m_validation_target.empty()) {
+      m_controls=DefaultControlBindings();
+      m_party_mode=true;
+    }
     // QR phones (including browser tabs) must keep working when another
     // application has focus. Do not override an explicit environment preference.
     SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1",SDL_HINT_DEFAULT);
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
       std::fprintf(stderr, "[window] SDL: %s\n", SDL_GetError());
       return false;
+    }
+    if (!m_validation_target.empty()) {
+      for (int seat=0;seat<party::kSeats;++seat) {
+        if (!AttachValidationPad(seat)) return false;
+      }
+      SDL_UpdateJoysticks();
     }
     if (m_party_mode && party_lobby) {
       // Selection uses a separate window before the renderer starts. Keep SDL
@@ -103,6 +116,7 @@ public:
         SDL_free(ids);
       }
     }
+    if (!m_validation_target.empty() && !RunValidationPreflight()) return false;
     return true;
   }
 
@@ -146,9 +160,11 @@ public:
       switch (event.type) {
       case SDL_EVENT_QUIT:
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (event.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID!=m_window_id) break;
         m_open = false;
         break;
       case SDL_EVENT_KEY_DOWN:
+        if (!m_validation_target.empty()) break;
         if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F11) {
           SetFullscreen(!(SDL_GetWindowFlags(m_window) & SDL_WINDOW_FULLSCREEN));
           m_resized = true;
@@ -333,7 +349,218 @@ public:
     return status;
   }
 
+  // OnField drives these only after observing the real guest overlay and roster.
+  // No synthetic observations are delivered after the preflight.
+  bool ValidationTick(std::uint64_t) override {
+    if (m_validation_target.empty()) return false;
+    if (!m_validation_ok || m_validation_complete) return true;
+    const bool menu=m_validation_target=="menu";
+    const bool target=menu ? m_route.current.name=="selmenudll" :
+                             m_route.current.name==m_validation_target;
+    m_validation_live=false;
+    if (target) {
+      if (!m_validation_reached) {
+        m_validation_reached=true;
+        std::printf("[validation] LIVE target %s reached\n",m_route.current.name.c_str());
+      }
+      ++m_validation_age;
+      m_validation_menu=menu;
+      m_validation_probe=party::ScheduledProbe(m_validation_age,menu);
+      for (int port=0;port<party::kTeams;++port)
+        m_validation_owners[port]=EffectiveOwner(port);
+      m_validation_live=m_validation_probe.seat>=0;
+      SetValidationProbe(m_validation_probe);
+      for (int i=0;i<party::kSeats;++i) ValidationButton(i,SDL_GAMEPAD_BUTTON_START,false);
+      SDL_UpdateJoysticks();
+      const bool all=std::all_of(m_validation_seen.begin(),m_validation_seen.end(),
+                                [](unsigned mask){return mask==15;});
+      // An actual target overlay must stay loaded long enough for all eight
+      // pulses to be observed at the guest PADRead boundary. Merely selecting
+      // a minigame in the debug menu never counts as a pass.
+      if (m_validation_age>=300 && all) {
+        m_validation_complete=true;
+        SetValidationProbe({});
+        SDL_UpdateJoysticks();
+        return true;
+      }
+    } else {
+      if (m_validation_age) {
+        // Require a continuous observation, not multiple short visits.
+        m_validation_age=0;
+        m_validation_seen.fill(0);
+      }
+      SetValidationProbe({});
+      const bool instruction=m_route.current.name=="instdll";
+      if (instruction) ++m_instruction_age;
+      else m_instruction_age=0;
+      const auto phase=m_instruction_age%120;
+      // Eight real virtual pads are connected; send START on the instructions
+      // screen, then A as a fallback. No input is sent during normal boot.
+      for (int i=0;i<party::kSeats;++i) {
+        ValidationButton(i,SDL_GAMEPAD_BUTTON_START,instruction && phase>=15 && phase<23);
+        ValidationButton(i,SDL_GAMEPAD_BUTTON_SOUTH,instruction && phase>=75 && phase<83);
+      }
+      SDL_UpdateJoysticks();
+    }
+    return !m_validation_ok;
+  }
+  void ValidationGuestPad(int port, const GCPadStatus& pad) override {
+    if (!m_validation_live || m_validation_complete || port<0 || port>=party::kTeams) return;
+    if (!party::MatchesProbe(pad,port,m_validation_probe,m_validation_owners[port],
+                             m_validation_menu,PAD_BUTTON_A,PAD_TRIGGER_L,PAD_TRIGGER_R)) {
+      if (m_validation_ok)
+        std::fprintf(stderr,"[validation] FAIL guest routing seat=%d port=%d button=%04x stick=%u,%u C=%u,%u triggers=%u,%u\n",
+            m_validation_probe.seat+1,port+1,unsigned(pad.button),unsigned(pad.stickX),
+            unsigned(pad.stickY),unsigned(pad.substickX),unsigned(pad.substickY),
+            unsigned(pad.triggerLeft),unsigned(pad.triggerRight));
+      m_validation_ok=false;
+      return;
+    }
+    auto& seen=m_validation_seen[m_validation_probe.seat];
+    seen|=1u<<port;
+  }
+  bool ValidationReport() override {
+    if (m_validation_target.empty()) return false;
+    int seats=0;
+    for (unsigned mask:m_validation_seen) if (mask==15) ++seats;
+    const bool pass=m_validation_ok && m_validation_complete;
+    std::printf("[validation] RESULT %s target=%s reached=%d fields=%llu seats=%d/8 background=%s natural_handoff=NOT_TESTED\n",
+      pass?"PASS":"FAIL",m_validation_target.c_str(),int(m_validation_reached),
+      static_cast<unsigned long long>(m_validation_age),seats,
+      m_validation_focus_tested?"SDL_VIRTUAL_PASS":"NOT_TESTED");
+    std::fflush(stdout);
+    return pass;
+  }
+
 private:
+  bool AttachValidationPad(int seat) {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type=SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes=SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;
+    desc.name="8PM validation virtual phone";
+    const auto id=SDL_AttachVirtualJoystick(&desc);
+    if (!id) {
+      std::fprintf(stderr,"[validation] FAIL virtual attach: %s\n",SDL_GetError());
+      return false;
+    }
+    m_validation_ids[seat]=id;
+    AddPartyDevice(id);
+    if (!PartyDevice(id)) return false;
+    return ValidationAxis(seat,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,-32768) &&
+           ValidationAxis(seat,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,-32768);
+  }
+  bool ValidationButton(int seat, SDL_GamepadButton button, bool down) {
+    auto* pad=PartyDevice(m_validation_ids[seat]);
+    const bool ok=pad && SDL_SetJoystickVirtualButton(SDL_GetGamepadJoystick(pad),button,down);
+    if (!ok) m_validation_ok=false;
+    return ok;
+  }
+  bool ValidationAxis(int seat, SDL_GamepadAxis axis, Sint16 value) {
+    auto* pad=PartyDevice(m_validation_ids[seat]);
+    const bool ok=pad && SDL_SetJoystickVirtualAxis(SDL_GetGamepadJoystick(pad),axis,value);
+    if (!ok) m_validation_ok=false;
+    return ok;
+  }
+  void SetValidationProbe(party::Probe probe) {
+    for (int seat=0;seat<party::kSeats;++seat) {
+      const bool active=seat==probe.seat;
+      ValidationAxis(seat,SDL_GAMEPAD_AXIS_LEFTX,active?32767:0);
+      ValidationAxis(seat,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,active && probe.trigger?32767:-32768);
+      ValidationButton(seat,SDL_GAMEPAD_BUTTON_SOUTH,active && probe.button);
+    }
+  }
+  void FlushValidationEvents() {
+    for (int i=0;i<4;++i) { SDL_UpdateJoysticks(); Pump(); }
+  }
+  bool ValidationCheck(bool ok, const char* name) {
+    std::printf("[validation] %s preflight %s\n",ok?"PASS":"FAIL",name);
+    m_validation_ok&=ok;
+    return ok;
+  }
+  bool ValidationSweep(party::Owner owner, bool menu=false) {
+    bool ok=true;
+    for (int seat=0;seat<party::kSeats;++seat) {
+      const party::Probe probe{seat,true,true};
+      SetValidationProbe(probe);
+      FlushValidationEvents();
+      for (int port=0;port<party::kTeams;++port)
+        ok&=party::MatchesProbe(Pad(port),port,probe,owner,menu,PAD_BUTTON_A,PAD_TRIGGER_L,PAD_TRIGGER_R);
+    }
+    SetValidationProbe({});
+    FlushValidationEvents();
+    return ok;
+  }
+  bool RunValidationPreflight() {
+    if (!ValidationCheck(m_party.AllReady() && m_party.id==m_validation_ids, "seat identity and readiness"))
+      return false;
+    std::printf("[validation] synthetic observations begin (not guest gameplay)\n");
+    auto observe=[&](party::Scene scene) { for (int i=0;i<3;++i) ObservePartyScene(scene); };
+    auto roster=[&](const party::Roster& rows) { for (int i=0;i<3;++i) ObservePartyRoster(rows); };
+    party::Roster board{};
+    for (int i=0;i<8;++i) board[i]={i,i%4,0,i%4,0};
+    observe({40,party::SceneMode::Split,"w01dll"});
+    roster(board);
+    ValidationCheck(ValidationSweep(party::Owner::Split),"eight individual sticks/triggers/shared face buttons");
+    observe({1,party::SceneMode::Standard,"m701dll"});
+    auto selected=board;
+    for (int i=0;i<4;++i) selected[i]=board[i+4];
+    roster(selected);
+    ValidationCheck(ValidationSweep(party::Owner::Right),"synthetic roster selects all right teammates");
+    for (int seat=0;seat<8;seat+=2) ValidationButton(seat,SDL_GAMEPAD_BUTTON_BACK,true);
+    FlushValidationEvents();
+    for (int seat=0;seat<8;seat+=2) ValidationButton(seat,SDL_GAMEPAD_BUTTON_BACK,false);
+    FlushValidationEvents();
+    ValidationCheck(ValidationSweep(party::Owner::Left),"manual Back handoff");
+    observe({2,party::SceneMode::Menu,"bootdll"});
+    ValidationCheck(ValidationSweep(party::Owner::Split,true),"either teammate navigates menu");
+    observe({40,party::SceneMode::Split,"w01dll"});
+    roster(board);
+    observe({1,party::SceneMode::Standard,"m701dll"});
+    roster(selected);
+    // Reclaim a real SDL instance, not a synthetic replacement ID.
+    const auto old=m_validation_ids[1];
+    const auto previous=m_party.id;
+    const bool detached=SDL_DetachVirtualJoystick(old);
+    if (!detached) return ValidationCheck(false,"virtual detach");
+    FlushValidationEvents();
+    bool recovery=detached && m_party.Count()==7 && m_party.id[1]==0 &&
+                  EffectiveOwner(0)==party::Owner::Left;
+    m_validation_ids[1]=0;
+    if (!AttachValidationPad(1)) return false;
+    FlushValidationEvents();
+    ValidationButton(1,SDL_GAMEPAD_BUTTON_SOUTH,true);
+    FlushValidationEvents();
+    ValidationButton(1,SDL_GAMEPAD_BUTTON_SOUTH,false);
+    FlushValidationEvents();
+    recovery&=m_party.AllReady() && m_party.id[1]==m_validation_ids[1] && m_validation_ids[1]!=old;
+    for (int seat=0;seat<8;++seat) if (seat!=1) recovery&=m_party.id[seat]==previous[seat];
+    ValidationCheck(recovery && EffectiveOwner(0)==party::Owner::Right,"disconnect fallback and same-seat reclaim");
+    observe({3,party::SceneMode::Split,"m707dll"});
+    ValidationCheck(ValidationSweep(party::Owner::Split),"scene restores split controls");
+    // Actual loss of window focus is optional, depending on host desktop policy.
+    if (auto* other=SDL_CreateWindow("8PM validation focus probe",240,100,0)) {
+      SDL_RaiseWindow(other);
+      for (int i=0;i<10 && SDL_GetKeyboardFocus()!=other;++i) { SDL_PumpEvents(); SDL_Delay(10); }
+      if (SDL_GetKeyboardFocus()==other) {
+        m_validation_focus_tested=true;
+        ValidationCheck(ValidationSweep(party::Owner::Split) && SDL_GetKeyboardFocus()==other,
+                        "SDL virtual inputs while another window is focused");
+      } else std::printf("[validation] SKIP background focus could not be acquired\n");
+      SDL_DestroyWindow(other);
+      SDL_RaiseWindow(m_window);
+    }
+    SetValidationProbe({});
+    FlushValidationEvents();
+    // Never let fixture state influence the real game.
+    m_route=party::Routing{};
+    m_reclaim_seat=-1;
+    UpdatePartyTitle();
+    std::printf("[validation] synthetic observations end\n");
+    return m_validation_ok && m_open;
+  }
+
   void SetFullscreen(bool enabled) {
     if (!enabled) {
       SDL_SetWindowFullscreen(m_window, false);
@@ -399,6 +626,8 @@ private:
     return it == m_party_devices.end() ? nullptr : it->second;
   }
   void AddPartyDevice(SDL_JoystickID id) {
+    if (!m_validation_target.empty() &&
+        std::find(m_validation_ids.begin(),m_validation_ids.end(),id)==m_validation_ids.end()) return;
     if (m_party_devices.contains(id)) return;
     if (auto *pad = SDL_OpenGamepad(id)) m_party_devices.emplace(id, pad);
   }
@@ -532,7 +761,24 @@ private:
         else if(x>=518 && x<624) play();
       }
     };
+    int validation_claim=0;
+    bool validation_pressed=false;
+    const auto validation_deadline=SDL_GetTicks()+15000;
     while (running) {
+      if (!m_validation_target.empty()) {
+        if (SDL_GetTicks()>validation_deadline) {
+          std::fprintf(stderr,"[validation] FAIL lobby timed out\n"); break;
+        }
+        // One actual button press/release per seat, then Start through SDL.
+        if (validation_claim<party::kSeats) {
+          if (!ValidationButton(validation_claim,SDL_GAMEPAD_BUTTON_SOUTH,!validation_pressed)) break;
+          if (validation_pressed) ++validation_claim;
+          validation_pressed=!validation_pressed;
+        } else if (m_party.AllReady()) {
+          if (!ValidationButton(0,SDL_GAMEPAD_BUTTON_START,true)) break;
+        }
+        SDL_UpdateJoysticks();
+      }
       SDL_Event e;
       while (SDL_PollEvent(&e)) {
         if (e.type==SDL_EVENT_QUIT ||
@@ -546,11 +792,11 @@ private:
         } else if (e.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
           if (e.gbutton.button==SDL_GAMEPAD_BUTTON_SOUTH) claim(e.gbutton.which);
           else if(e.gbutton.button==SDL_GAMEPAD_BUTTON_START && m_party.Find(e.gbutton.which)>=0 && m_party.AllReady()) play();
-        } else if (e.type==SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button==SDL_BUTTON_LEFT &&
+        } else if (m_validation_target.empty() && e.type==SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button==SDL_BUTTON_LEFT &&
                    e.button.windowID==SDL_GetWindowID(lobby)) {
           SDL_ConvertEventToRenderCoordinates(renderer,&e);
           click(e.button.x,e.button.y);
-        } else if (e.type==SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+        } else if (m_validation_target.empty() && e.type==SDL_EVENT_KEY_DOWN && !e.key.repeat) {
           switch(e.key.scancode) {
             case SDL_SCANCODE_ESCAPE: running=false; break;
             case SDL_SCANCODE_UP: case SDL_SCANCODE_LEFT: select(selected-1); break;
@@ -627,6 +873,12 @@ private:
       SDL_Delay(16);
     }
     SDL_DestroyRenderer(renderer); SDL_DestroyWindow(lobby);
+    if (!m_validation_target.empty()) {
+      accepted=accepted && m_party.AllReady() && m_party.id==m_validation_ids;
+      ValidationButton(0,SDL_GAMEPAD_BUTTON_START,false);
+      SDL_UpdateJoysticks();
+      std::printf("[validation] %s lobby: eight SDL claims, ready, Start\n",accepted?"PASS":"FAIL");
+    }
     if (!m_party_mode) ClosePartyDevices();
     return accepted;
   }
@@ -678,6 +930,17 @@ private:
   ControlBindings m_controls;
   DisplayOutput m_display_output = DisplayOutput::Desktop;
   bool m_party_mode=false;
+  std::string m_validation_target;
+  std::array<SDL_JoystickID,party::kSeats> m_validation_ids{};
+  bool m_validation_ok=true, m_validation_complete=false, m_validation_reached=false;
+  bool m_validation_focus_tested=false;
+  std::uint64_t m_validation_age=0;
+  std::array<unsigned,party::kSeats> m_validation_seen{};
+  party::Probe m_validation_probe{};
+  bool m_validation_live=false;
+  bool m_validation_menu=false;
+  std::array<party::Owner,party::kTeams> m_validation_owners{};
+  std::uint64_t m_instruction_age=0;
   party::Seats m_party;
   party::Routing m_route;
   int m_reclaim_seat=-1;
@@ -688,9 +951,10 @@ private:
 } // namespace
 
 std::unique_ptr<Window> Window::Open(const std::string &title, int width, int height,
-                                       bool fullscreen, const ControlBindings &controls, bool party_mode, bool party_lobby, DisplayOutput display_output) {
+                                       bool fullscreen, const ControlBindings &controls, bool party_mode, bool party_lobby, DisplayOutput display_output,
+                                       const std::string& validation_target) {
   auto window = std::make_unique<SdlWindow>();
-  if (!window->Start(title, width, height, fullscreen, controls, party_mode, party_lobby, display_output))
+  if (!window->Start(title, width, height, fullscreen, controls, party_mode, party_lobby, display_output, validation_target))
     return nullptr;
   return window;
 }
