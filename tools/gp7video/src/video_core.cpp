@@ -26,6 +26,8 @@
 #include "Common/Config/Config.h"
 #include "Common/Config/Layer.h"
 #include "Core/Config/GraphicsSettings.h"
+#include "Core/Config/ConfigManager.h"
+#include "VideoCommon/HiresTextures.h"
 
 #include "Core/HW/GPFifo.h"
 #include "VideoCommon/Statistics.h"
@@ -275,6 +277,8 @@ bool Init(VideoHost& host, const InitOptions& options)
   if (!options.user_dir.empty())
     File::SetUserPath(D_USER_IDX, options.user_dir);
 
+  SConfig::GetInstance().SetGameID(options.game_id);
+  const bool hd_textures = options.hd_textures && !options.precompile_shaders && !options.user_dir.empty();
   // Dolphin's UI creates the log manager; every log macro in VideoCommon needs it. It stays
   // until the process ends: LogManager::Shutdown saves into a config layer we don't load.
   if (Common::Log::LogManager::GetInstance() == nullptr)
@@ -300,7 +304,9 @@ bool Init(VideoHost& host, const InitOptions& options)
     // The runner's GameSettings/GP7E01.ini: the UI transitions and minigame effects change
     // the EFB format, and the safe texture cache / GPU decoding match what it rendered with.
     Config::SetBase(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES, true);
-    Config::SetBase(Config::GFX_SAFE_TEXTURE_CACHE_COLOR_SAMPLES, 512);
+    Config::SetBase(Config::GFX_SAFE_TEXTURE_CACHE_COLOR_SAMPLES, hd_textures ? 0 : 512);
+    Config::SetBase(Config::GFX_HIRES_TEXTURES, hd_textures);
+    Config::SetBase(Config::GFX_CACHE_HIRES_TEXTURES, hd_textures && options.prefetch_hd_textures);
     Config::SetBase(Config::GFX_ENABLE_GPU_TEXTURE_DECODING, true);
     // Point-sampled indirect texture lookups sample the centre of the fixed-point cell. Plain
     // Dolphin can round an integer coordinate on a texel boundary of a non-power-of-2 indirect
@@ -410,12 +416,16 @@ bool Init(VideoHost& host, const InitOptions& options)
   {
     std::promise<bool> started;
     std::future<bool> started_future = started.get_future();
-    state.gpu_thread = std::thread([&system, wsi, &started, start = options.on_gpu_thread_start] {
+    state.gpu_thread = std::thread([&system, wsi, &started, start = options.on_gpu_thread_start, hd_textures] {
       Common::SetCurrentThreadName("Video thread");
       if (start)
         start();
       detail::DeclareGpuThread();
       const bool is_init = g_video_backend->Initialize(wsi);
+      if (is_init && hd_textures) {
+        HiresTexture::Clear();
+        HiresTexture::Update();
+      }
       started.set_value(is_init);
       if (!is_init)
         return;
@@ -433,6 +443,10 @@ bool Init(VideoHost& host, const InitOptions& options)
   {
     detail::DeclareGpuThread();
     ok = g_video_backend->Initialize(wsi);
+    if (ok && hd_textures) {
+      HiresTexture::Clear();
+      HiresTexture::Update();
+    }
   }
 
   if (!ok)
@@ -455,6 +469,9 @@ bool Init(VideoHost& host, const InitOptions& options)
               static_cast<int>(g_Config.output_resampling_mode), g_Config.bVSync,
               static_cast<int>(g_Config.iShaderCompilationMode),
               g_Config.bWaitForShadersBeforeStarting);
+  std::printf("[8pm] HD textures=%s prefetch=%s game=%s path=%s\n",
+              hd_textures ? "on" : "off", hd_textures && options.prefetch_hd_textures ? "on" : "off",
+              options.game_id.c_str(), hd_textures ? File::GetUserPath(D_HIRESTEXTURES_IDX).c_str() : "(disabled)");
   std::fflush(stdout);
   return true;
 }
@@ -971,3 +988,4 @@ bool LoadVideoState(const std::uint8_t* data, std::size_t size, std::string* err
   return true;
 }
 }  // namespace gp7video
+

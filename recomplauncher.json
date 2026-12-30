@@ -12,14 +12,24 @@
       "formats": [
         {
           "type": "file",
-          "extensions": ["iso", "rvz", "gcm", "gcz", "wia"]
+          "extensions": [
+            "iso",
+            "rvz",
+            "gcm",
+            "gcz",
+            "wia"
+          ]
         },
         {
           "type": "folder"
         }
       ],
       "check": {
-        "ids": ["GP7E01", "GP7P01", "GP7J01"]
+        "ids": [
+          "GP7E01",
+          "GP7P01",
+          "GP7J01"
+        ]
       },
       "dumps": [
         {
@@ -41,8 +51,15 @@
     }
   ],
   "prepare": {
-    "program": ["MP7RecompPrepare.exe", "MP7RecompPrepare"],
-    "args": ["--data", "{data}", "--game={input:game}"],
+    "program": [
+      "MP7RecompPrepare.exe",
+      "MP7RecompPrepare"
+    ],
+    "args": [
+      "--data",
+      "{data}",
+      "--game={input:game}"
+    ],
     "label": "Extracting & compiling Mario Party 7 natively",
     "done": [
       "{data}/Game/sys/main.dol",
@@ -53,7 +70,10 @@
     "keeps_copy": true
   },
   "start": {
-    "program": ["MP7NativeHost.exe", "MP7NativeHost"],
+    "program": [
+      "MP7NativeHost.exe",
+      "MP7NativeHost"
+    ],
     "args": [
       "--game",
       "{data}/Game",
@@ -98,7 +118,10 @@
         "Audio/microphone": "true",
         "Game/language": "english",
         "Setup/compile_mode": "play",
-        "UI/settings_at_start": "true"
+        "UI/settings_at_start": "true",
+        "Video/display_output": "desktop",
+        "Video/hd_textures": "false",
+        "Video/prefetch_hd_textures": "false"
       },
       "new": {
         "Video/resolution": "1280x720",
@@ -122,14 +145,23 @@
         "Audio/microphone": "true",
         "Game/language": "english",
         "Setup/compile_mode": "play",
-        "UI/settings_at_start": "true"
+        "UI/settings_at_start": "true",
+        "Video/display_output": "desktop",
+        "Video/hd_textures": "false",
+        "Video/prefetch_hd_textures": "false"
       }
     }
   ],
   "groups": [
-    { "id": "Display" },
-    { "id": "Audio" },
-    { "id": "Multiplayer" }
+    {
+      "id": "Display"
+    },
+    {
+      "id": "Audio"
+    },
+    {
+      "id": "Multiplayer"
+    }
   ],
   "settings": [
     {
@@ -138,8 +170,18 @@
       "label": "Game Compilation",
       "help": "Play while compiling starts right away and compiles remaining boards and minigames in the background; if you reach one that isn't ready yet, the game pauses briefly to finish it. Compile everything first builds all remaining parts before the game starts so there is no waiting later. On a fast 8-core PC that is about 15 minutes before the game starts, or about 45 minutes in the background while you play; slower PCs need longer. This happens once (and again after some updates), closing the game keeps finished parts, and online multiplayer requires everything compiled first.",
       "choices": [
-        { "label": "Play while compiling", "set": { "Setup/compile_mode": "play" } },
-        { "label": "Compile everything first", "set": { "Setup/compile_mode": "first" } }
+        {
+          "label": "Play while compiling",
+          "set": {
+            "Setup/compile_mode": "play"
+          }
+        },
+        {
+          "label": "Compile everything first",
+          "set": {
+            "Setup/compile_mode": "first"
+          }
+        }
       ],
       "defaults": {
         "Setup/compile_mode": "play"
@@ -151,13 +193,48 @@
       "label": "Internal Resolution",
       "help": "Internal GameCube EFB rendering scale, independent of window size.",
       "choices": [
-        { "label": "1x Native (640x528)", "set": { "Video/resolution": "640x528" } },
-        { "label": "2x (1280x720)", "set": { "Video/resolution": "1280x720" } },
-        { "label": "3x (1920x1080)", "set": { "Video/resolution": "1920x1080" } },
-        { "label": "4x (2560x1440)", "set": { "Video/resolution": "2560x1440" } },
-        { "label": "6x (3840x2160)", "set": { "Video/resolution": "3840x2160" } },
-        { "label": "8x (5120x2880)", "set": { "Video/resolution": "5120x2880" } },
-        { "label": "Auto (Match Window Size)", "set": { "Video/resolution": "auto" } }
+        {
+          "label": "1x Native (640x528)",
+          "set": {
+            "Video/resolution": "640x528"
+          }
+        },
+        {
+          "label": "2x (1280x720)",
+          "set": {
+            "Video/resolution": "1280x720"
+          }
+        },
+        {
+          "label": "3x (1920x1080)",
+          "set": {
+            "Video/resolution": "1920x1080"
+          }
+        },
+        {
+          "label": "4x (2560x1440)",
+          "set": {
+            "Video/resolution": "2560x1440"
+          }
+        },
+        {
+          "label": "6x (3840x2160)",
+          "set": {
+            "Video/resolution": "3840x2160"
+          }
+        },
+        {
+          "label": "8x (5120x2880)",
+          "set": {
+            "Video/resolution": "5120x2880"
+          }
+        },
+        {
+          "label": "Auto (Match Window Size)",
+          "set": {
+            "Video/resolution": "auto"
+          }
+        }
       ],
       "defaults": {
         "Video/resolution": "1280x720"
@@ -169,9 +246,24 @@
       "label": "Aspect Ratio",
       "help": "16:9 Widescreen (Experimental) patches the game to show more of the scene and moves the HUD to the screen edges, with no stretching. It runs at full native speed. Netplay always uses 4:3 so both players stay in sync.",
       "choices": [
-        { "label": "Original 4:3", "set": { "Video/aspect_ratio": "auto" } },
-        { "label": "16:9 Widescreen (Experimental)", "set": { "Video/aspect_ratio": "16:9" } },
-        { "label": "Stretch to Window", "set": { "Video/aspect_ratio": "stretch" } }
+        {
+          "label": "Original 4:3",
+          "set": {
+            "Video/aspect_ratio": "auto"
+          }
+        },
+        {
+          "label": "16:9 Widescreen (Experimental)",
+          "set": {
+            "Video/aspect_ratio": "16:9"
+          }
+        },
+        {
+          "label": "Stretch to Window",
+          "set": {
+            "Video/aspect_ratio": "stretch"
+          }
+        }
       ],
       "defaults": {
         "Video/aspect_ratio": "auto"
@@ -183,13 +275,48 @@
       "label": "Anti-Aliasing",
       "help": "Smooths jagged edges. MSAA is cheaper; SSAA also smooths textures and transparent edges but costs more GPU time.",
       "choices": [
-        { "label": "Off", "set": { "Video/antialiasing": "none" } },
-        { "label": "2x MSAA", "set": { "Video/antialiasing": "msaa2" } },
-        { "label": "4x MSAA", "set": { "Video/antialiasing": "msaa4" } },
-        { "label": "8x MSAA", "set": { "Video/antialiasing": "msaa8" } },
-        { "label": "2x SSAA", "set": { "Video/antialiasing": "ssaa2" } },
-        { "label": "4x SSAA", "set": { "Video/antialiasing": "ssaa4" } },
-        { "label": "8x SSAA", "set": { "Video/antialiasing": "ssaa8" } }
+        {
+          "label": "Off",
+          "set": {
+            "Video/antialiasing": "none"
+          }
+        },
+        {
+          "label": "2x MSAA",
+          "set": {
+            "Video/antialiasing": "msaa2"
+          }
+        },
+        {
+          "label": "4x MSAA",
+          "set": {
+            "Video/antialiasing": "msaa4"
+          }
+        },
+        {
+          "label": "8x MSAA",
+          "set": {
+            "Video/antialiasing": "msaa8"
+          }
+        },
+        {
+          "label": "2x SSAA",
+          "set": {
+            "Video/antialiasing": "ssaa2"
+          }
+        },
+        {
+          "label": "4x SSAA",
+          "set": {
+            "Video/antialiasing": "ssaa4"
+          }
+        },
+        {
+          "label": "8x SSAA",
+          "set": {
+            "Video/antialiasing": "ssaa8"
+          }
+        }
       ],
       "defaults": {
         "Video/antialiasing": "none"
@@ -201,11 +328,36 @@
       "label": "Anisotropic Filtering",
       "help": "Keeps floor and board textures sharp at steep angles. Very cheap on modern GPUs.",
       "choices": [
-        { "label": "Game Default", "set": { "Video/anisotropic_filtering": "default" } },
-        { "label": "2x", "set": { "Video/anisotropic_filtering": "2x" } },
-        { "label": "4x", "set": { "Video/anisotropic_filtering": "4x" } },
-        { "label": "8x", "set": { "Video/anisotropic_filtering": "8x" } },
-        { "label": "16x", "set": { "Video/anisotropic_filtering": "16x" } }
+        {
+          "label": "Game Default",
+          "set": {
+            "Video/anisotropic_filtering": "default"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "Video/anisotropic_filtering": "2x"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "Video/anisotropic_filtering": "4x"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "Video/anisotropic_filtering": "8x"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "Video/anisotropic_filtering": "16x"
+          }
+        }
       ],
       "defaults": {
         "Video/anisotropic_filtering": "default"
@@ -218,11 +370,36 @@
       "label": "Output Scaling Filter",
       "help": "How the rendered image is scaled to your screen. Sharp Bilinear suits 1x/2x internal resolution; Area is best when the internal resolution is higher than your screen.",
       "choices": [
-        { "label": "Default", "set": { "Video/scaling_filter": "default" } },
-        { "label": "Bilinear", "set": { "Video/scaling_filter": "bilinear" } },
-        { "label": "Bicubic", "set": { "Video/scaling_filter": "bicubic" } },
-        { "label": "Sharp Bilinear", "set": { "Video/scaling_filter": "sharp_bilinear" } },
-        { "label": "Area Sampling", "set": { "Video/scaling_filter": "area" } }
+        {
+          "label": "Default",
+          "set": {
+            "Video/scaling_filter": "default"
+          }
+        },
+        {
+          "label": "Bilinear",
+          "set": {
+            "Video/scaling_filter": "bilinear"
+          }
+        },
+        {
+          "label": "Bicubic",
+          "set": {
+            "Video/scaling_filter": "bicubic"
+          }
+        },
+        {
+          "label": "Sharp Bilinear",
+          "set": {
+            "Video/scaling_filter": "sharp_bilinear"
+          }
+        },
+        {
+          "label": "Area Sampling",
+          "set": {
+            "Video/scaling_filter": "area"
+          }
+        }
       ],
       "defaults": {
         "Video/scaling_filter": "default"
@@ -234,11 +411,36 @@
       "label": "Graphics Backend",
       "help": "Vulkan is recommended for NVIDIA/Linux; Direct3D 12 is recommended for AMD Radeon on Windows 11 (hardware primitive restart and FreeSync/VRR). Macs always use Metal. OpenGL isn't available in this version yet; it starts on Vulkan.",
       "choices": [
-        { "label": "Vulkan (Recommended for NVIDIA / Linux)", "set": { "Video/backend": "Vulkan" } },
-        { "label": "Direct3D 12 (Recommended for AMD Radeon / Windows 11)", "set": { "Video/backend": "D3D12" } },
-        { "label": "Direct3D 11 (Windows Fallback)", "set": { "Video/backend": "D3D" } },
-        { "label": "OpenGL", "set": { "Video/backend": "OpenGL" } },
-        { "label": "Metal (macOS)", "set": { "Video/backend": "Metal" } }
+        {
+          "label": "Vulkan (Recommended for NVIDIA / Linux)",
+          "set": {
+            "Video/backend": "Vulkan"
+          }
+        },
+        {
+          "label": "Direct3D 12 (Recommended for AMD Radeon / Windows 11)",
+          "set": {
+            "Video/backend": "D3D12"
+          }
+        },
+        {
+          "label": "Direct3D 11 (Windows Fallback)",
+          "set": {
+            "Video/backend": "D3D"
+          }
+        },
+        {
+          "label": "OpenGL",
+          "set": {
+            "Video/backend": "OpenGL"
+          }
+        },
+        {
+          "label": "Metal (macOS)",
+          "set": {
+            "Video/backend": "Metal"
+          }
+        }
       ],
       "defaults": {
         "Video/backend": "Vulkan"
@@ -250,8 +452,18 @@
       "label": "Shader Compilation",
       "help": "Hybrid UberShaders avoids object pop-in on desktop GPUs. Async Skip Drawing eliminates boot stalls and shader stutter on handhelds and iGPUs (like Ryzen Z1 Extreme).",
       "choices": [
-        { "label": "Hybrid UberShaders (Desktop Default)", "set": { "Video/shader_mode": "hybrid" } },
-        { "label": "Async Skip Drawing (Fastest on Handhelds / iGPUs)", "set": { "Video/shader_mode": "async_skip" } }
+        {
+          "label": "Hybrid UberShaders (Desktop Default)",
+          "set": {
+            "Video/shader_mode": "hybrid"
+          }
+        },
+        {
+          "label": "Async Skip Drawing (Fastest on Handhelds / iGPUs)",
+          "set": {
+            "Video/shader_mode": "async_skip"
+          }
+        }
       ],
       "defaults": {
         "Video/shader_mode": "hybrid"
@@ -263,8 +475,18 @@
       "label": "VSync",
       "help": "The game runs at its native 60 FPS either way; this only changes how frames reach the screen. Off gives the lowest input lag and works with VRR (FreeSync / G-Sync) displays. On removes tearing on fixed-refresh monitors.",
       "choices": [
-        { "label": "Off (Recommended for VRR / FreeSync / G-Sync)", "set": { "Video/vsync": "false" } },
-        { "label": "On (Fixed 60 Hz Monitors)", "set": { "Video/vsync": "true" } }
+        {
+          "label": "Off (Recommended for VRR / FreeSync / G-Sync)",
+          "set": {
+            "Video/vsync": "false"
+          }
+        },
+        {
+          "label": "On (Display refresh)",
+          "set": {
+            "Video/vsync": "true"
+          }
+        }
       ],
       "defaults": {
         "Video/vsync": "false"
@@ -276,8 +498,18 @@
       "label": "Display Mode",
       "help": "Start in fullscreen or a resizable window.",
       "choices": [
-        { "label": "Fullscreen", "set": { "Video/fullscreen": "true" } },
-        { "label": "Windowed", "set": { "Video/fullscreen": "false" } }
+        {
+          "label": "Fullscreen",
+          "set": {
+            "Video/fullscreen": "true"
+          }
+        },
+        {
+          "label": "Windowed",
+          "set": {
+            "Video/fullscreen": "false"
+          }
+        }
       ],
       "defaults": {
         "Video/fullscreen": "true"
@@ -289,11 +521,36 @@
       "label": "Language (European version)",
       "help": "The European version (GP7P01) starts in this language when there is no save yet. The save then keeps the language: change it under LANGUAGE on the title screen. The USA and Japanese versions ignore this.",
       "choices": [
-        { "label": "English", "set": { "Game/language": "english" } },
-        { "label": "German", "set": { "Game/language": "german" } },
-        { "label": "French", "set": { "Game/language": "french" } },
-        { "label": "Spanish", "set": { "Game/language": "spanish" } },
-        { "label": "Italian", "set": { "Game/language": "italian" } }
+        {
+          "label": "English",
+          "set": {
+            "Game/language": "english"
+          }
+        },
+        {
+          "label": "German",
+          "set": {
+            "Game/language": "german"
+          }
+        },
+        {
+          "label": "French",
+          "set": {
+            "Game/language": "french"
+          }
+        },
+        {
+          "label": "Spanish",
+          "set": {
+            "Game/language": "spanish"
+          }
+        },
+        {
+          "label": "Italian",
+          "set": {
+            "Game/language": "italian"
+          }
+        }
       ],
       "defaults": {
         "Game/language": "english"
@@ -306,8 +563,18 @@
       "label": "Show FPS in Window Title",
       "help": "Display frame rate in the title bar when running windowed.",
       "choices": [
-        { "label": "Off", "set": { "Video/show_fps_in_title": "false" } },
-        { "label": "On", "set": { "Video/show_fps_in_title": "true" } }
+        {
+          "label": "Off",
+          "set": {
+            "Video/show_fps_in_title": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Video/show_fps_in_title": "true"
+          }
+        }
       ],
       "defaults": {
         "Video/show_fps_in_title": "false"
@@ -320,8 +587,18 @@
       "label": "Recompiled Boards and Minigames",
       "help": "Boards, minigames and menus always run as native code made on your PC; this version has no just-in-time compiler, so this setting has no effect. It is kept so that settings from older releases stay valid.",
       "choices": [
-        { "label": "On (Recommended)", "set": { "Core/native_overlays": "true" } },
-        { "label": "Off", "set": { "Core/native_overlays": "false" } }
+        {
+          "label": "On (Recommended)",
+          "set": {
+            "Core/native_overlays": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "Core/native_overlays": "false"
+          }
+        }
       ],
       "defaults": {
         "Core/native_overlays": "true"
@@ -334,8 +611,16 @@
       "help": "Enable or mute game audio.",
       "in": "args",
       "choices": [
-        { "label": "Enabled (Cubeb)", "args": [] },
-        { "label": "Muted", "args": ["--mute"] }
+        {
+          "label": "Enabled (Cubeb)",
+          "args": []
+        },
+        {
+          "label": "Muted",
+          "args": [
+            "--mute"
+          ]
+        }
       ]
     },
     {
@@ -345,8 +630,16 @@
       "help": "Uses your system's default microphone via Cubeb for Mario Party 7 Mic Minigames. Hold Back/Select or L1 (gamepad) or M (keyboard) to talk.",
       "in": "args",
       "choices": [
-        { "label": "Enabled (System Default Mic)", "args": [] },
-        { "label": "Disabled", "args": ["--no-mic"] }
+        {
+          "label": "Enabled (System Default Mic)",
+          "args": []
+        },
+        {
+          "label": "Disabled",
+          "args": [
+            "--no-mic"
+          ]
+        }
       ]
     },
     {
@@ -356,9 +649,22 @@
       "help": "Local enables all 4 GameCube ports (1-4P and 8-Player Mode). Choose Online Netplay to host or join a party over a direct IP connection (TCP, port 2626 by default; the host forwards that TCP port).",
       "in": "args",
       "choices": [
-        { "label": "Local (1-4P / 8-Player)", "args": [] },
-        { "label": "Online Netplay (Host / Join)", "args": ["--netplay-menu"] },
-        { "label": "Quick Host Online Party (Port 2626)", "args": ["--netplay-host"] }
+        {
+          "label": "Local (1-4P / 8-Player)",
+          "args": []
+        },
+        {
+          "label": "Online Netplay (Host / Join)",
+          "args": [
+            "--netplay-menu"
+          ]
+        },
+        {
+          "label": "Quick Host Online Party (Port 2626)",
+          "args": [
+            "--netplay-host"
+          ]
+        }
       ]
     },
     {
@@ -372,12 +678,112 @@
         "Netplay/buffer": "auto"
       },
       "choices": [
-        { "label": "Auto (Recommended)", "set": { "Netplay/buffer": "auto" } },
-        { "label": "2 frames (LAN)", "set": { "Netplay/buffer": "2" } },
-        { "label": "4 frames", "set": { "Netplay/buffer": "4" } },
-        { "label": "6 frames", "set": { "Netplay/buffer": "6" } },
-        { "label": "8 frames", "set": { "Netplay/buffer": "8" } }
+        {
+          "label": "Auto (Recommended)",
+          "set": {
+            "Netplay/buffer": "auto"
+          }
+        },
+        {
+          "label": "2 frames (LAN)",
+          "set": {
+            "Netplay/buffer": "2"
+          }
+        },
+        {
+          "label": "4 frames",
+          "set": {
+            "Netplay/buffer": "4"
+          }
+        },
+        {
+          "label": "6 frames",
+          "set": {
+            "Netplay/buffer": "6"
+          }
+        },
+        {
+          "label": "8 frames",
+          "set": {
+            "Netplay/buffer": "8"
+          }
+        }
       ]
+    },
+    {
+      "id": "display_output",
+      "group": "Display",
+      "label": "Fullscreen Output",
+      "help": "4K / 120 Hz requests a supported display mode, without changing native game timing. Falls back to desktop.",
+      "choices": [
+        {
+          "label": "Desktop (current refresh)",
+          "set": {
+            "Video/display_output": "desktop"
+          }
+        },
+        {
+          "label": "4K / 60 Hz",
+          "set": {
+            "Video/display_output": "4k60"
+          }
+        },
+        {
+          "label": "4K / 120 Hz",
+          "set": {
+            "Video/display_output": "4k120"
+          }
+        }
+      ],
+      "defaults": {
+        "Video/display_output": "desktop"
+      }
+    },
+    {
+      "id": "hd_textures",
+      "group": "Display",
+      "label": "HD Texture Pack",
+      "help": "Use locally installed Dolphin PNG/DDS replacements in user/Load/Textures/GP7.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Video/hd_textures": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Video/hd_textures": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "Video/hd_textures": "false"
+      }
+    },
+    {
+      "id": "prefetch_hd_textures",
+      "group": "Display",
+      "label": "Prefetch HD Textures",
+      "help": "Preload replacement textures, using additional memory.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Video/prefetch_hd_textures": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Video/prefetch_hd_textures": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "Video/prefetch_hd_textures": "false"
+      }
     }
   ],
   "looks": {
@@ -390,13 +796,19 @@
   ],
   "folders": {
     "game": [
-      { "path": "{data}/Game" }
+      {
+        "path": "{data}/Game"
+      }
     ],
     "logs": [
-      { "path": "{data}/Logs" }
+      {
+        "path": "{data}/Logs"
+      }
     ],
     "cache": [
-      { "path": "{data}/Cache/Shaders" }
+      {
+        "path": "{data}/Cache/Shaders"
+      }
     ]
   },
   "actions": [
@@ -444,4 +856,3 @@
     "18": "Netplay: the connection to the other player was lost."
   }
 }
-

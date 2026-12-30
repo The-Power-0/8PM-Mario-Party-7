@@ -35,6 +35,9 @@ struct InitOptions
   float render_surface_scale = 1.0f;
   // Folder for the shader cache and other user files. Empty leaves Dolphin's user paths alone.
   std::string user_dir;
+  std::string game_id = "GP7E01";
+  bool hd_textures = false;
+  bool prefetch_hd_textures = false;
   // Output shape: "auto", "4:3", "16:9" or "stretch" (Dolphin's aspect modes). The game's own
   // 16:9 comes from a patch set; this only shapes the picture.
   std::string aspect = "auto";
@@ -194,3 +197,4 @@ struct UidCacheFormat
 };
 UidCacheFormat GetUidCacheFormat();
 }  // namespace gp7video
+

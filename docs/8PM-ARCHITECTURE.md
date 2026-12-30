@@ -26,3 +26,12 @@ The setup GUI uses the upstream disc extraction and static recompilation pipelin
 5. Record any minigame-specific mapping exceptions. Automatic minigame identification, automatic handoff, and upgrading ordinary four-player minigames to eight distinct players are subsequent work.
 
 No real-disc or eight-phone test has been completed for this alpha. Passing the host tests does not prove guest compatibility.
+
+
+## Graphics upgrade (alpha.2)
+
+Host display mode resolution and physical refresh are distinct from the native guest VI rate. SDL requests an exact UHD mode (with fractional-rate tolerance); unsupported modes use desktop fullscreen. The host does not change guest timing, input scheduling or port mapping. The inherited 6x internal scale remains independent of display mode.
+
+The renderer uses the pinned Dolphin texture replacement subsystem rather than converting pack assets. The native host passes the active game ID and portable user path to the renderer; after initialization, the GPU owner thread indexes local texture files. Opt-in caching and full texture hash sampling are enabled only with replacements enabled. Shader precompile does not load packs.
+
+Release gates check supported/fallback mode matching and portable config round trips, PNG/DDS decoding, and region-free hashed replacement lookup with generated synthetic textures. They do not certify physical display mode switching or the actual third-party pack.

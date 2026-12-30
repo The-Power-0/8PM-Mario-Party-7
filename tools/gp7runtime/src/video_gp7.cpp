@@ -116,6 +116,9 @@ public:
     options.scaling_filter = graphics.scaling_filter;
     options.vsync = graphics.vsync;
     options.frame_rate_cap = graphics.frame_rate_cap;
+    options.game_id = mp7::ActiveRegion().id;
+    options.hd_textures = graphics.hd_textures && !user_dir.empty();
+    options.prefetch_hd_textures = graphics.prefetch_hd_textures;
     options.shader_mode = graphics.shader_mode;
     options.gpu = graphics.gpu;
     options.gpu_source = graphics.gpu_source;
@@ -125,6 +128,7 @@ public:
       const std::filesystem::path user = std::filesystem::absolute(user_dir);
       std::error_code ec;  // the renderer creates only the last folder of its cache path
       std::filesystem::create_directories(user / "Cache" / "Shaders", ec);
+      std::filesystem::create_directories(user / "Load" / "Textures" / "GP7", ec);
       options.user_dir = PathToUtf8(user) + "/";
       // The seed's pipelines are compiled with the known ones before the game starts.
       MergeShaderSeed(ShaderSeed(), user);
@@ -265,6 +269,7 @@ int PrecompileShaders(const std::string &backend, const std::filesystem::path &u
   options.user_dir = PathToUtf8(user) + "/";
   options.dual_core = false;
   options.precompile_shaders = true;
+  options.game_id = mp7::ActiveRegion().id;
   std::size_t last = static_cast<std::size_t>(-1);
   options.shader_progress = [&last](std::size_t done, std::size_t total) {
     if (done == last || total == 0)
@@ -311,3 +316,4 @@ std::unique_ptr<VideoPort> MakeGp7Video(Core &core, const std::string &backend, 
 }
 
 } // namespace gp7
+

@@ -9,6 +9,7 @@
 
 #include "InputCommon/GCPadStatus.h"
 #include "controls_config.hpp"
+#include "display_output.hpp"
 
 namespace gp7 {
 
@@ -19,7 +20,8 @@ public:
   static std::unique_ptr<Window> Open(const std::string &title, int width, int height,
                                       bool fullscreen = false,
                                       const ControlBindings &controls = DefaultControlBindings(),
-                                      bool party_mode = false, bool party_lobby = true);
+                                      bool party_mode = false, bool party_lobby = true,
+                                      DisplayOutput display_output = DisplayOutput::Desktop);
   virtual ~Window() = default;
 
   // The native handle for the renderer (an HWND on Windows), and its kind:

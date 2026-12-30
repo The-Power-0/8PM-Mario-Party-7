@@ -176,7 +176,7 @@ int main(int argc, char **) {
   for (int t=0;t<4;++t) {
     CHECK(window->Pad(t).isConnected);
     CHECK(window->Pad(t).stickX==255);
-    CHECK(window->Pad(t).substickX==0);
+    CHECK(window->Pad(t).substickX==1);  // mapper is centered at 128, +/-127
   }
   for (int i=0;i<8;++i) Stick(phones[i],SDL_GAMEPAD_AXIS_LEFTX,0);
   PumpAll(*window);

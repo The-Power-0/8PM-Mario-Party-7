@@ -80,7 +80,7 @@ constexpr ChoiceItem kAspectChoices[] = {
 
 constexpr ChoiceItem kVsyncChoices[] = {
     {"false", "Off (Recommended for VRR)"},
-    {"true", "On (Fixed 60 Hz)"},
+    {"true", "On (Display refresh)"},
 };
 
 constexpr ChoiceItem kFrameCapChoices[] = {
@@ -91,6 +91,12 @@ constexpr ChoiceItem kFrameCapChoices[] = {
 constexpr ChoiceItem kDisplayModeChoices[] = {
     {"true", "Fullscreen"},
     {"false", "Windowed"},
+};
+
+constexpr ChoiceItem kDisplayOutputChoices[] = {
+    {"desktop", "Desktop (current refresh)"},
+    {"4k60", "4K / 60 Hz"},
+    {"4k120", "4K / 120 Hz"},
 };
 
 constexpr ChoiceItem kAaChoices[] = {
@@ -2098,6 +2104,9 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
         DrawBoolChoiceRow("Display Mode",
                           "Start in fullscreen or a resizable window. Press F11 in-game to toggle.",
                           "fullscreen", kDisplayModeChoices, settings.fullscreen, fonts, s, row_pad_y, true);
+        DrawChoiceRow("Fullscreen Output",
+                      "Select the display signal. 4K/120 Hz falls back to desktop if unavailable. Game timing stays native.",
+                      "display_output", kDisplayOutputChoices, settings.display_output, fonts, s, row_pad_y, true);
         DrawChoiceRow("Aspect Ratio",
                       "16:9 Widescreen patches the game to show more of the scene. Netplay always uses 4:3.",
                       "aspect", kAspectChoices, settings.aspect_ratio, fonts, s, row_pad_y, true);
@@ -2121,7 +2130,7 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
         ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
       } else if (current_tab == Tab::Quality) {
         DrawSectionHeader("Quality", TabEyebrow(Tab::Quality),
-                          "Image sharpening, anti-aliasing, and shader compilation.",
+                          "Image sharpening, HD texture packs, and shader compilation.",
                           fonts, s);
         DrawChoiceRow("Anti-Aliasing",
                       "Smooths jagged edges. MSAA is cheaper; SSAA also smooths textures at higher GPU cost.",
@@ -2134,7 +2143,41 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
                       "scaling", kScalingChoices, settings.scaling_filter, fonts, s, row_pad_y, true);
         DrawChoiceRow("Shader Compilation",
                       "Hybrid UberShaders avoids pop-in on desktop; Async Skip reduces stutter on iGPUs.",
-                      "shader", kShaderChoices, settings.shader_mode, fonts, s, row_pad_y, false);
+                      "shader", kShaderChoices, settings.shader_mode, fonts, s, row_pad_y, true);
+        DrawToggleRow("HD Texture Pack",
+                      "Load Dolphin replacement PNG/DDS textures from user/Load/Textures/GP7. Restart to apply.",
+                      "hd_textures", settings.hd_textures, fonts, s, row_pad_y, true);
+        DrawToggleRow("Prefetch HD Textures",
+                      "Preload replacement textures; may increase startup time and RAM use.",
+                      "prefetch_hd_textures", settings.prefetch_hd_textures, fonts, s, row_pad_y, false);
+        if (ImGui::Button("Open Texture Folder")) {
+          std::error_code ec;
+          auto folder = std::filesystem::absolute(user_dir / "Load" / "Textures" / "GP7", ec);
+          if (!ec)
+            std::filesystem::create_directories(folder, ec);
+          if (ec) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "HD Texture Pack",
+                                     "Could not create the texture folder.", nullptr);
+          } else {
+            const auto path = folder.generic_u8string();
+            std::string url = path.starts_with(u8"/") ? "file://" : "file:///";
+            constexpr char hex[] = "0123456789ABCDEF";
+            for (unsigned char c : path) {
+              if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '/' || c == ':' ||
+                  c == '-' || c == '_' || c == '.' || c == '~') {
+                url += static_cast<char>(c);
+              } else {
+                url += '%';
+                url += hex[c >> 4];
+                url += hex[c & 15];
+              }
+            }
+            if (!SDL_OpenURL(url.c_str()))
+              SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "HD Texture Pack",
+                                       SDL_GetError(), nullptr);
+          }
+        }
         ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
       } else if (current_tab == Tab::Audio) {
         DrawSectionHeader("Audio", TabEyebrow(Tab::Audio),

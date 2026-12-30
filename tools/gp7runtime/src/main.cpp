@@ -90,6 +90,7 @@
 #include "savestate.hpp"
 #include "settings_config.hpp"
 #include "video_options.hpp"
+#include "display_output.hpp"
 #ifdef GP7RUNTIME_WITH_GP7VIDEO
 #include "compile_ui.hpp"
 #include "gp7video/video_core.hpp"
@@ -151,6 +152,8 @@ int Usage(std::FILE *out = stderr) {
                "       [--native-io <parts>] [--user-dir <folder>] [--save-dir <folder>] [--seconds <n>]\n"
                "       (--save-dir is the folder that contains GC/; defaults to --user-dir)\n"
                "       [--8pm] (local eight-controller team lobby; not netplay)\n"
+               "       [--display-output desktop|4k60|4k120] [--hd-textures | --no-hd-textures]\n"
+               "       [--prefetch-hd-textures | --no-prefetch-hd-textures] (local Dolphin texture pack)\n"
                "       [--deterministic] [--rtc <seconds since 2000>] [--pace]\n"
                "       [--watchdog <seconds, 0 = off>] [--audio <none|cubeb|sdl>] [--no-gpu-thread]\n"
                "       [--no-poll-skip]  (run every iteration of the disc poll loops)\n"
@@ -596,6 +599,8 @@ int Run(int argc, char **argv) {
   bool headless_set = false, seconds_set = false, deterministic_flag = false, netplay_check_set = false;
   bool force_settings = false, skip_settings = false;
   bool party_mode = false;
+  std::string display_output_flag;
+  int hd_textures_flag = -1, prefetch_hd_flag = -1;
   bool no_mic = false, no_mic_set = false;
   int pin_threads = -1;  // -1: on with --window (one game on the PC), off for batches
   std::uint64_t rtc = 0;
@@ -662,6 +667,15 @@ int Run(int argc, char **argv) {
     else if (arg == "--fullscreen") fullscreen_flag = 1;
     else if (arg == "--no-fullscreen") fullscreen_flag = 0;
     else if (arg == "--8pm") party_mode = true;
+    else if (arg == "--display-output") {
+      display_output_flag = value();
+      gp7::DisplayOutput m;
+      if (!gp7::ParseDisplayOutput(display_output_flag, m)) return Usage();
+    }
+    else if (arg == "--hd-textures") hd_textures_flag = 1;
+    else if (arg == "--no-hd-textures") hd_textures_flag = 0;
+    else if (arg == "--prefetch-hd-textures") prefetch_hd_flag = 1;
+    else if (arg == "--no-prefetch-hd-textures") prefetch_hd_flag = 0;
     else if (arg == "--settings") force_settings = true;
     else if (arg == "--skip-settings") skip_settings = true;
     else if (arg == "--show-fps") show_fps_flag = 1;
@@ -952,6 +966,10 @@ int Run(int argc, char **argv) {
   }
   // The other [Video] options (resolution, AA, ...); host-side only, so netplay keeps them.
   [[maybe_unused]] gp7::VideoOptions graphics = have_config ? gp7::VideoOptionsFromConfig(config, ui_settings.frame_rate_cap) : gp7::VideoOptions{};
+  gp7::DisplayOutput display_output = gp7::DisplayOutput::Desktop;
+  gp7::ParseDisplayOutput(display_output_flag.empty() ? ui_settings.display_output : display_output_flag, display_output);
+  graphics.hd_textures = hd_textures_flag < 0 ? ui_settings.hd_textures : hd_textures_flag != 0;
+  graphics.prefetch_hd_textures = graphics.hd_textures && (prefetch_hd_flag < 0 ? ui_settings.prefetch_hd_textures : prefetch_hd_flag != 0);
   if (frame_rate_cap_flag != 0) {
     graphics.frame_rate_cap = frame_rate_cap_flag;
     std::printf("[native] video: --frame-rate-cap=%d -> present cap %d\n", frame_rate_cap_flag,
@@ -1489,7 +1507,7 @@ int Run(int argc, char **argv) {
       // Key and gamepad layout: config.ini [Controls] (local only, never sent to a peer).
       window = gp7::Window::Open("8PM Mario Party 7", wide ? 1280 : 960, 720, fullscreen,
                                  user_path.empty() ? gp7::DefaultControlBindings()
-                                                   : gp7::LoadControlsFromUserDir(user_path), party_mode);
+                                                   : gp7::LoadControlsFromUserDir(user_path), party_mode, true, display_output);
       if (!window)
         return kCouldNotStart;
     }

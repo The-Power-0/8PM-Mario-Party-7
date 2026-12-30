@@ -601,6 +601,9 @@ void SetupWorker(fs::path install, std::wstring disc, bool shortcut)
     return finish(false, L"Setup did not finish (exit code " + std::to_wstring(code) +
                              L"). The messages below say what went wrong.");
 
+  fs::create_directories(install / L"user" / L"Load" / L"Textures" / L"GP7", ec);
+  if (ec)
+    PostString(WM_APP_LOG, 0, L"Could not create optional HD texture directory.");
   if (!WritePlayBat(install, &error))
     return finish(false, error);
   if (shortcut && !CreateDesktopShortcut(install, &error))

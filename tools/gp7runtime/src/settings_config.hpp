@@ -20,6 +20,9 @@ struct SettingsValues {
   std::string backend = "Vulkan";
   std::string resolution = "1280x720";
   bool fullscreen = true;
+  std::string display_output = "desktop";
+  bool hd_textures = false;
+  bool prefetch_hd_textures = false;
   std::string aspect_ratio = "auto";
   bool vsync = false;
   int frame_rate_cap = 60;  // 60 or 30
@@ -104,3 +107,4 @@ bool SaveSettingsToUserDir(const std::filesystem::path &user_dir,
                            std::string *error = nullptr);
 
 }  // namespace gp7
+

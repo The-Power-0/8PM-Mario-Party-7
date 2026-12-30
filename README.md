@@ -18,6 +18,21 @@ For regular four-player games, click Standard 4P before starting. During an eigh
 
 Keep the entire folder together. The setup program, native host, runtime libraries, compiler, and local `user/` directory are relative to that folder. Locally generated game files, compiled modules, settings and saves stay in `user/`. Copy or move the complete directory after closing the game; do not distribute the compiled game folder. A desktop shortcut, if opted into, needs recreating after moving. For Playnite, use the copied **8PM-Mario-Party-7.exe** with argument `--play` to go directly to the team lobby and launch fullscreen.
 
+## 4K / 120 Hz and HD texture packs
+
+In the game's startup settings, choose **Display → Internal Resolution → 6x (3840x2160)** and **Fullscreen Output → 4K / 120 Hz**, then start in Fullscreen. This requests an exclusive 3840×2160 mode at 120 or 119.88 Hz when the connected display/GPU supports it. Otherwise the runtime uses the current desktop mode and logs the fallback. You can also set Windows to 3840×2160 at 120 Hz and choose Desktop (current refresh). F11 toggles fullscreen.
+
+The display refresh does not double the game's simulation or animation rate: NTSC gameplay remains at native ~59.94 Hz (PAL 50 Hz), and suitable hardware can output that on a 120 Hz display. A true 120 FPS rendering/interpolation mod is not implemented.
+
+For HD textures, download the Mario Party 7 portion of the [Mario Party 4–7 HD AI texture pack by Venomalia](https://forums.dolphin-emu.org/Thread-mario-party-4-7-hd-ai-24-11-2022) separately. It is not bundled or downloaded by this project.
+
+1. Run setup once. Open **Quality → Open Texture Folder**, or navigate to the installation's `user/Load/Textures/GP7/`.
+2. Extract the pack's **GP7 folder contents** into that folder, retaining the original file names and nested directories. Avoid creating a second GP7 folder inside it. Dolphin-format `tex1_*.png` and `tex1_*.dds` are recognized. A region-specific folder such as `GP7E01` beside GP7 takes priority for that region.
+3. Turn on **HD Texture Pack** in Quality. Prefetch is optional: it trades additional RAM and startup time for fewer first-use loads.
+4. Save settings and start the game. The renderer logs the game ID, texture folder and enabled preferences. When enabled, it searches for matching texture hashes and falls back to the original game textures when no replacement exists.
+
+All settings and user-installed packs stay inside the portable installation. For advanced startup overrides: `--display-output 4k120 --hd-textures`; add `--prefetch-hd-textures` if desired. These options target the native host. Actual pack/gameplay and a physical 4K120 display still need end-to-end validation.
+
 ## Alpha scope
 
 - Eight distinct physical/virtual SDL controllers with arbitrary host-side pairings and swap logic.

@@ -10,6 +10,9 @@ inline constexpr const char *kDefaultConfigIni =
     "resolution=1280x720\n"
     "backend=Vulkan\n"
     "fullscreen=true\n"
+    "display_output=desktop\n"
+    "hd_textures=false\n"
+    "prefetch_hd_textures=false\n"
     "show_fps_in_title=false\n"
     "vsync=false\n"
     "frame_rate_cap=60\n"
@@ -43,3 +46,4 @@ inline constexpr const char *kDefaultConfigIni =
     "settings_at_start=true\n";
 
 }  // namespace gp7
+

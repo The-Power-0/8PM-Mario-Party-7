@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Alpha version (e.g. 0.1.0-alpha.1)'
+        description: 'Alpha version (e.g. 0.1.0-alpha.2)'
         required: true
-        default: '0.1.0-alpha.1'
+        default: '0.1.0-alpha.2'
 
 permissions:
   contents: write
@@ -109,16 +109,25 @@ jobs:
             echo ::error::The Windows release must be built with MSVC.
             exit /b 1
           )
-          cmake --build build/mg --target dolrecomp gp7-native mp7-runner mp7-prepare mp7-setup-gui gp7-8pm-input-test gp7-save-paths-test gp7-window-pads-test
+          cmake --build build/mg --target dolrecomp gp7-native mp7-runner mp7-prepare mp7-setup-gui gp7-8pm-input-test gp7-save-paths-test gp7-window-pads-test gp7-display-output-test gp7video_tests
 
       - name: Test seat routing, portable saves and SDL virtual phones
         shell: pwsh
         timeout-minutes: 5
         run: |
-          foreach ($test in 'gp7-8pm-input-test', 'gp7-save-paths-test', 'gp7-window-pads-test') {
+          foreach ($test in 'gp7-8pm-input-test', 'gp7-save-paths-test', 'gp7-window-pads-test', 'gp7-display-output-test') {
             & "build/mg/$test.exe"
             if ($LASTEXITCODE -ne 0) { throw "${test} failed: $LASTEXITCODE" }
           }
+
+      - name: Test Dolphin HD texture lookup and decoding (synthetic PNG and DDS)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $test = Get-ChildItem build/mg -Recurse -Filter gp7video_tests.exe | Select-Object -First 1
+          if (!$test) { throw "gp7video_tests.exe missing" }
+          & $test.FullName --hd-texture-test $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw "HD texture test failed: $LASTEXITCODE" }
 
       - name: Package & audit clean RecompLauncher release archive
         run: python tools/package_release.py --version "${{ steps.ver.outputs.version }}" --zig build/zig/unpacked

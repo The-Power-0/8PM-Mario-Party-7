@@ -37,9 +37,10 @@ public:
   }
 
   bool Start(const std::string &title, int width, int height, bool fullscreen,
-             const ControlBindings &controls, bool party_mode, bool party_lobby) {
+             const ControlBindings &controls, bool party_mode, bool party_lobby, DisplayOutput display_output) {
     m_controls = controls;
     m_party_mode = party_mode;
+    m_display_output = display_output;
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
       std::fprintf(stderr, "[window] SDL: %s\n", SDL_GetError());
       return false;
@@ -53,11 +54,12 @@ public:
       AutoAssignParty();
     }
     m_window = SDL_CreateWindow(title.c_str(), width, height,
-                              SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!m_window) {
       std::fprintf(stderr, "[window] %s\n", SDL_GetError());
       return false;
     }
+    if (fullscreen) SetFullscreen(true);
 #if !defined(__APPLE__)
     const SDL_PropertiesID props = SDL_GetWindowProperties(m_window);
 #endif
@@ -112,7 +114,7 @@ public:
         break;
       case SDL_EVENT_KEY_DOWN:
         if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F11) {
-          SDL_SetWindowFullscreen(m_window, !(SDL_GetWindowFlags(m_window) & SDL_WINDOW_FULLSCREEN));
+          SetFullscreen(!(SDL_GetWindowFlags(m_window) & SDL_WINDOW_FULLSCREEN));
           m_resized = true;
         } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F12) {
           m_screenshot = true;
@@ -269,6 +271,48 @@ public:
   }
 
 private:
+  void SetFullscreen(bool enabled) {
+    if (!enabled) {
+      SDL_SetWindowFullscreen(m_window, false);
+      SDL_SyncWindow(m_window);
+      return;
+    }
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(m_window);
+    SDL_DisplayMode mode{};
+    const bool requested = m_display_output != DisplayOutput::Desktop;
+    bool applied = false;
+    if (requested && display &&
+        SDL_GetClosestFullscreenDisplayMode(display, 3840, 2160,
+                                            TargetRefresh(m_display_output), true, &mode) &&
+        IsRequestedMode(m_display_output, mode.w, mode.h, mode.refresh_rate)) {
+      applied = SDL_SetWindowFullscreenMode(m_window, &mode) &&
+                SDL_SetWindowFullscreen(m_window, true) && SDL_SyncWindow(m_window);
+      if (applied) {
+        const SDL_DisplayMode* actual = SDL_GetCurrentDisplayMode(display);
+        applied = actual && IsRequestedMode(m_display_output, actual->w, actual->h, actual->refresh_rate);
+      }
+    }
+    if (!applied) {
+      if (requested) {
+        std::fprintf(stderr, "[8pm] %s not available on this display; using desktop fullscreen\n",
+                     DisplayOutputName(m_display_output));
+        SDL_SetWindowFullscreen(m_window, false);
+        SDL_SyncWindow(m_window);
+      }
+      SDL_SetWindowFullscreenMode(m_window, nullptr);
+      if (!SDL_SetWindowFullscreen(m_window, true))
+        std::fprintf(stderr, "[8pm] fullscreen failed: %s\n", SDL_GetError());
+      SDL_SyncWindow(m_window);
+    }
+    if (const auto* actual = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(m_window)))
+      std::printf("[8pm] output: %dx%d @ %.3f Hz (%s), guest remains native rate\n",
+                  actual->w, actual->h, actual->refresh_rate,
+                  applied ? "requested mode" : "desktop");
+    int w=0,h=0;
+    if (SDL_GetWindowSizeInPixels(m_window,&w,&h))
+      std::printf("[8pm] window surface: %dx%d pixels\n",w,h);
+  }
+
   void StopRumble() {
     for (auto &[id, pad] : m_party_devices) SDL_RumbleGamepad(pad, 0, 0, 0);
     for (SDL_Gamepad *pad : m_pads)
@@ -485,6 +529,7 @@ private:
   StateSlotRequest m_state_slot{};
   std::array<SDL_Gamepad *, 4> m_pads{};  // by GameCube port; null: no pad there
   ControlBindings m_controls;
+  DisplayOutput m_display_output = DisplayOutput::Desktop;
   bool m_party_mode=false;
   party::Seats m_party;
   std::map<SDL_JoystickID,SDL_Gamepad*> m_party_devices;
@@ -494,9 +539,9 @@ private:
 } // namespace
 
 std::unique_ptr<Window> Window::Open(const std::string &title, int width, int height,
-                                       bool fullscreen, const ControlBindings &controls, bool party_mode, bool party_lobby) {
+                                       bool fullscreen, const ControlBindings &controls, bool party_mode, bool party_lobby, DisplayOutput display_output) {
   auto window = std::make_unique<SdlWindow>();
-  if (!window->Start(title, width, height, fullscreen, controls, party_mode, party_lobby))
+  if (!window->Start(title, width, height, fullscreen, controls, party_mode, party_lobby, display_output))
     return nullptr;
   return window;
 }

@@ -1,6 +1,7 @@
 #include "settings_config.hpp"
 
 #include "default_config.hpp"
+#include "display_output.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -115,6 +116,13 @@ void ParseSettingsFromText(const std::string &text, SettingsValues &values) {
           values.resolution = val;
       } else if (key == "fullscreen") {
         ParseBool(val, &values.fullscreen);
+      } else if (key == "display_output") {
+        DisplayOutput mode;
+        if (ParseDisplayOutput(val, mode)) values.display_output = DisplayOutputName(mode);
+      } else if (key == "hd_textures") {
+        ParseBool(val, &values.hd_textures);
+      } else if (key == "prefetch_hd_textures") {
+        ParseBool(val, &values.prefetch_hd_textures);
       } else if (key == "aspect_ratio") {
         if (val == "4:3")
           values.aspect_ratio = "auto";
@@ -472,6 +480,9 @@ bool SaveSettingsToUserDir(const std::filesystem::path &user_dir,
       {"Video", "resolution", values.resolution},
       {"Video", "backend", values.backend},
       {"Video", "fullscreen", values.fullscreen ? "true" : "false"},
+      {"Video", "display_output", values.display_output},
+      {"Video", "hd_textures", values.hd_textures ? "true" : "false"},
+      {"Video", "prefetch_hd_textures", values.prefetch_hd_textures ? "true" : "false"},
       {"Video", "show_fps_in_title", values.show_fps_in_title ? "true" : "false"},
       {"Video", "vsync", values.vsync ? "true" : "false"},
       {"Video", "frame_rate_cap", values.frame_rate_cap == 30 ? "30" : "60"},
@@ -502,3 +513,4 @@ bool SaveSettingsToUserDir(const std::filesystem::path &user_dir,
 }
 
 }  // namespace gp7
+

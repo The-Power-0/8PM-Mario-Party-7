@@ -224,6 +224,15 @@ else()
   target_link_libraries(gp7-netplay-test PRIVATE Threads::Threads)
 endif()
 
+# Host display mode and relocatable texture settings (no game data or monitor needed).
+add_executable(gp7-display-output-test tests/display_output_test.cpp src/settings_config.cpp)
+set_target_properties(gp7-display-output-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+target_include_directories(gp7-display-output-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
 # Startup settings screen: config.ini helper unit test and standalone UI demo.
 add_executable(gp7-settings-config-test
   tests/settings_config_test.cpp
