@@ -542,12 +542,12 @@ def _populate_stage(stage: Path, module_path: Path, game_dir: Path, game_ini: Pa
         # Same text as WritePlayBat in tools/mp7_setup_gui.cpp.
         (stage / "Play.bat").write_bytes(
             b'@echo off\r\nstart "" "%~dp0MP7NativeHost.exe" --game "%~dp0user\\Game" '
-            b'--user-dir "%~dp0user" --window %*\r\n')
+            b'--user-dir "%~dp0user" --save-dir "%~dp0user" --window --8pm --no-mic %*\r\n')
 
     # Point-and-click portable setup (Windows only).
     gui = build_mg / "MP7RecompPortable.exe"
     if gui.is_file():
-        shutil.copy2(gui, stage / gui.name)
+        shutil.copy2(gui, stage / "8PM-Mario-Party-7.exe")
 
     manifest = REPO_ROOT / "recomplauncher.json"
     if manifest.is_file():
@@ -765,3 +765,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

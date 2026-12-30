@@ -60,9 +60,10 @@ std::filesystem::path SystemLocalAppDataDir();
 
 // Resolves which folder holds GC/ (USA/Card A, SRAM.raw, Backups, Netplay):
 //   1. --save-dir <folder> overrides everything (used by RecompLauncher: --save-dir {data}).
-//   2. Interactive runs use <Documents>/My Games/Mario Party 7 Recompiled; without a
+//   2. Provided --user-dir is always preferred (portable).
+//   3. Other interactive runs use <Documents>/My Games/Mario Party 7 Recompiled; without a
 //      Documents folder (not on Windows) <XDG data>/Mario Party 7 Recompiled.
-//   3. Non-interactive/automation runs use --user-dir (never touching Documents).
+//   4. Non-interactive runs without a user directory have no memory card.
 // Call this from UI code (e.g. settings_ui.cpp) with interactive=true to display the
 // active save folder.
 SaveRootResult ResolveSaveRoot(const SaveRootQuery &query, const SavePathEnv &env = {});
@@ -113,3 +114,4 @@ bool BackupSaves(const std::filesystem::path &save_root,
                  const SaveRegion &region = {});
 
 } // namespace gp7
+

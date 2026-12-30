@@ -1,4 +1,5 @@
 #include "window_sdl.hpp"
+#include "party_input.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -8,6 +9,8 @@
 #include <cmath>
 #include <cstdio>
 #include <utility>
+#include <map>
+#include <string>
 
 namespace gp7 {
 namespace {
@@ -15,6 +18,7 @@ namespace {
 class SdlWindow final : public Window {
 public:
   ~SdlWindow() override {
+    ClosePartyDevices();
     if (m_watch_installed)
       SDL_RemoveEventWatch(WindowActivityWatch, this);
     for (SDL_Gamepad *pad : m_pads) {
@@ -33,11 +37,20 @@ public:
   }
 
   bool Start(const std::string &title, int width, int height, bool fullscreen,
-             const ControlBindings &controls) {
+             const ControlBindings &controls, bool party_mode, bool party_lobby) {
     m_controls = controls;
+    m_party_mode = party_mode;
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
       std::fprintf(stderr, "[window] SDL: %s\n", SDL_GetError());
       return false;
+    }
+    if (m_party_mode && party_lobby) {
+      // Selection uses a separate window before the renderer starts. Keep SDL
+      // and the opened devices alive so instance IDs cannot be reordered.
+      if (!RunPartyLobby()) return false;
+    } else if (m_party_mode) {
+      ScanPartyDevices();
+      AutoAssignParty();
     }
     m_window = SDL_CreateWindow(title.c_str(), width, height,
                               SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
@@ -75,6 +88,13 @@ public:
     }
     m_window_id = SDL_GetWindowID(m_window);
     m_watch_installed = SDL_AddEventWatch(WindowActivityWatch, this);
+    if (!m_party_mode) {
+      int count = 0;
+      if (auto *ids = SDL_GetGamepads(&count)) {
+        for (int i = 0; i < count; ++i) AddStandardPad(ids[i]);
+        SDL_free(ids);
+      }
+    }
     return true;
   }
 
@@ -98,6 +118,10 @@ public:
           m_screenshot = true;
         } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F10) {
           m_overlay_toggle = true;
+        } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F9 && m_party_mode) {
+          m_party.owner.fill(party::Owner::Split);
+          std::printf("[8pm] all teams restored to split controls\n");
+          UpdatePartyTitle();
         } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_ESCAPE) {
           m_escape = true;
         } else if (!event.key.repeat && event.key.scancode >= SDL_SCANCODE_F1 &&
@@ -116,18 +140,32 @@ public:
         m_resized = true;
         break;
       case SDL_EVENT_GAMEPAD_ADDED:
-        // The first free port; a pad that comes back gets its old port if only it was gone.
-        if (const auto free = std::find(m_pads.begin(), m_pads.end(), nullptr); free != m_pads.end()) {
-          *free = SDL_OpenGamepad(event.gdevice.which);
-          if (*free) {
-            const int port = static_cast<int>(free - m_pads.begin()) + 1;
-            const char *name = SDL_GetGamepadName(*free);
-            std::printf("[input] controller connected: port %d, %s\n", port,
-                        (name && *name) ? name : "unknown");
+        if (m_party_mode) AddPartyDevice(event.gdevice.which);
+        else AddStandardPad(event.gdevice.which);
+        break;
+      case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (m_party_mode) {
+          const auto id = event.gbutton.which;
+          const int seat = m_party.Find(id);
+          if (seat >= 0 && event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
+            m_party.ToggleOwner(seat);
+            std::printf("[8pm] team %d: %s\n", seat / 2 + 1, OwnerName(m_party.owner[seat / 2]));
+            UpdatePartyTitle();
+          } else if (seat < 0 && event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH &&
+                     m_party.Count() == 7 && m_party_devices.contains(id)) {
+            // Never guess when multiple seats are empty. A single replacement
+            // must explicitly press its confirm button to reclaim the seat.
+            m_party.Assign(m_party.FirstEmpty(), id);
+            UpdatePartyTitle();
           }
         }
         break;
       case SDL_EVENT_GAMEPAD_REMOVED:
+        if (m_party_mode) {
+          RemovePartyDevice(event.gdevice.which);
+          UpdatePartyTitle();
+          break;
+        }
         // The other pads keep their ports, so nobody ends up playing another player.
         for (std::size_t i = 0; i < m_pads.size(); ++i) {
           SDL_Gamepad *&pad = m_pads[i];
@@ -148,6 +186,19 @@ public:
   }
 
   void Rumble(int port, bool on) override {
+    if (m_party_mode) {
+      if (port < 0 || port >= party::kTeams) return;
+      if (on && !(SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS)) on = false;
+      for (int seat = port * 2; seat < port * 2 + 2; ++seat) {
+        const auto owner = m_party.owner[port];
+        const bool active = owner == party::Owner::Split ||
+            owner == (seat % 2 ? party::Owner::Right : party::Owner::Left);
+        if (auto *pad = PartyDevice(m_party.id[seat]))
+          SDL_RumbleGamepad(pad, on && active ? 0xFFFF : 0, on && active ? 0xFFFF : 0,
+                            on && active ? 2000 : 0);
+      }
+      return;
+    }
     if (port < 0 || port >= static_cast<int>(m_pads.size()) || !m_pads[port])
       return;
     if (on && !(SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS))
@@ -157,6 +208,7 @@ public:
   }
 
   bool MicButton() override {
+    if (m_party_mode) return false; // Back is reserved for ownership in 8PM.
     for (SDL_Gamepad *pad : m_pads)
       if (pad && GamepadMicPressed(m_controls, ReadGamepad(pad)))
         return true;
@@ -164,7 +216,11 @@ public:
            KeyboardMicPressed(m_controls, SDL_GetKeyboardState(nullptr));
   }
 
-  void SetTitle(const std::string &title) override { SDL_SetWindowTitle(m_window, title.c_str()); }
+  void SetTitle(const std::string &title) override {
+    m_base_title = title;
+    if (m_party_mode) UpdatePartyTitle();
+    else SDL_SetWindowTitle(m_window, title.c_str());
+  }
   bool TakeScreenshotRequest() override { return std::exchange(m_screenshot, false); }
   bool TakeOverlayToggle() override { return std::exchange(m_overlay_toggle, false); }
   bool TakeResized() override { return std::exchange(m_resized, false); }
@@ -189,6 +245,17 @@ public:
   }
 
   GCPadStatus Pad(int port) override {
+    if (m_party_mode) {
+      GCPadStatus neutral{};
+      neutral.isConnected = false;
+      if (port < 0 || port >= party::kTeams) return neutral;
+      auto read = [&](int seat) {
+        auto *pad = PartyDevice(m_party.id[seat]);
+        if (!pad || !SDL_GamepadConnected(pad)) return neutral;
+        return PadFromGamepad(m_controls, ReadGamepad(pad));
+      };
+      return party::Compose(read(2*port), read(2*port+1), m_party.owner[port], PAD_TRIGGER_L, PAD_TRIGGER_R);
+    }
     GCPadStatus status{};
     if (port >= 0 && port < static_cast<int>(m_pads.size()) && m_pads[port])
       return PadFromGamepad(m_controls, ReadGamepad(m_pads[port]));
@@ -203,9 +270,174 @@ public:
 
 private:
   void StopRumble() {
+    for (auto &[id, pad] : m_party_devices) SDL_RumbleGamepad(pad, 0, 0, 0);
     for (SDL_Gamepad *pad : m_pads)
       if (pad)
         SDL_RumbleGamepad(pad, 0, 0, 0);
+  }
+
+  void AddStandardPad(SDL_JoystickID id) {
+    for (auto *pad : m_pads) if (pad && SDL_GetGamepadID(pad) == id) return;
+    const auto free = std::find(m_pads.begin(), m_pads.end(), nullptr);
+    if (free == m_pads.end()) return;
+    *free = SDL_OpenGamepad(id);
+    if (*free) {
+      const char *name = SDL_GetGamepadName(*free);
+      std::printf("[input] controller connected: port %d, %s\n",
+                  static_cast<int>(free - m_pads.begin()) + 1, name ? name : "unknown");
+    }
+  }
+  SDL_Gamepad *PartyDevice(party::Device id) const {
+    const auto it = m_party_devices.find(id);
+    return it == m_party_devices.end() ? nullptr : it->second;
+  }
+  void AddPartyDevice(SDL_JoystickID id) {
+    if (m_party_devices.contains(id)) return;
+    if (auto *pad = SDL_OpenGamepad(id)) m_party_devices.emplace(id, pad);
+  }
+  void RemovePartyDevice(SDL_JoystickID id) {
+    m_party.Remove(id);
+    const auto it = m_party_devices.find(id);
+    if (it != m_party_devices.end()) {
+      SDL_CloseGamepad(it->second);
+      m_party_devices.erase(it);
+    }
+  }
+  void ClosePartyDevices() {
+    for (auto &[id,pad] : m_party_devices) {
+      SDL_RumbleGamepad(pad, 0, 0, 0);
+      SDL_CloseGamepad(pad);
+    }
+    m_party_devices.clear();
+    m_party.Clear();
+  }
+  void ScanPartyDevices() {
+    int count = 0;
+    if (auto *ids = SDL_GetGamepads(&count)) {
+      for (int i=0; i<count; ++i) AddPartyDevice(ids[i]);
+      SDL_free(ids);
+    }
+  }
+  void AutoAssignParty() {
+    for (const auto &[id,pad] : m_party_devices)
+      if (m_party.Find(id) < 0 && m_party.FirstEmpty() >= 0)
+        m_party.Assign(m_party.FirstEmpty(), id);
+  }
+  static const char *OwnerName(party::Owner owner) {
+    switch (owner) {
+      case party::Owner::Left: return "LEFT";
+      case party::Owner::Right: return "RIGHT";
+      default: return "SPLIT";
+    }
+  }
+  void UpdatePartyTitle() {
+    if (!m_window) return;
+    std::string title = m_base_title.empty() ? "8PM Mario Party 7" : m_base_title;
+    title += " | 8PM " + std::to_string(m_party.Count()) + "/8";
+    for (int t=0;t<party::kTeams;++t)
+      title += " T" + std::to_string(t+1) + ":" + OwnerName(m_party.owner[t]);
+    SDL_SetWindowTitle(m_window, title.c_str());
+  }
+  // Minimal original team-assignment screen: no game assets and no guest
+  // calls. A selected slot is claimed by the phone's confirm button;
+  // claiming from another slot swaps the two people.
+  bool RunPartyLobby() {
+    SDL_Window *lobby = SDL_CreateWindow("8PM Mario Party 7 - Team assignment",960,640,0);
+    if (!lobby) return false;
+    SDL_Renderer *renderer = SDL_CreateRenderer(lobby,nullptr);
+    if (!renderer) { SDL_DestroyWindow(lobby); return false; }
+    SDL_SetRenderLogicalPresentation(renderer,480,320,SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    ScanPartyDevices();
+    int selected=0;
+    bool running=true, accepted=false;
+    auto select = [&](int seat) { selected=std::clamp(seat,0,7); };
+    auto claim = [&](SDL_JoystickID id) {
+      if (!PartyDevice(id)) return;
+      m_party.Assign(selected,id);
+      if (m_party.FirstEmpty()>=0) selected=m_party.FirstEmpty();
+    };
+    auto click = [&](float x,float y) {
+      if (y>=42 && y<234) {
+        const int team=static_cast<int>((y-42)/48);
+        if (team>=0 && team<4) {
+          if (x>=14 && x<234) select(team*2);
+          else if (x>=246 && x<466) select(team*2+1);
+        }
+      } else if (y>=250 && y<278) {
+        if (x>=14 && x<118) AutoAssignParty();
+        else if (x>=126 && x<212) { m_party.Clear(); selected=0; }
+        else if (x>=220 && x<332) { accepted=true; running=false; m_party_mode=false; }
+        else if (x>=340 && x<466 && m_party.Count()==8) { accepted=true; running=false; }
+      }
+    };
+    while (running) {
+      SDL_Event e;
+      while (SDL_PollEvent(&e)) {
+        if (e.type==SDL_EVENT_QUIT ||
+            (e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID==SDL_GetWindowID(lobby))) {
+          running=false;
+        } else if (e.type==SDL_EVENT_GAMEPAD_ADDED) AddPartyDevice(e.gdevice.which);
+        else if (e.type==SDL_EVENT_GAMEPAD_REMOVED) RemovePartyDevice(e.gdevice.which);
+        else if (e.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button==SDL_GAMEPAD_BUTTON_SOUTH)
+          claim(e.gbutton.which);
+        else if (e.type==SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button==SDL_BUTTON_LEFT) {
+          SDL_ConvertEventToRenderCoordinates(renderer,&e);
+          click(e.button.x,e.button.y);
+        } else if (e.type==SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+          switch(e.key.scancode) {
+            case SDL_SCANCODE_ESCAPE: running=false; break;
+            case SDL_SCANCODE_UP: select(selected-2); break;
+            case SDL_SCANCODE_DOWN: select(selected+2); break;
+            case SDL_SCANCODE_LEFT: select(selected-(selected%2)); break;
+            case SDL_SCANCODE_RIGHT: select(selected+(1-selected%2)); break;
+            case SDL_SCANCODE_F2: AutoAssignParty(); break;
+            case SDL_SCANCODE_RETURN:
+              if (m_party.Count()==8) { accepted=true; running=false; }
+              break;
+            default: break;
+          }
+        }
+      }
+      if (!running) break;
+      auto color=[&](Uint8 r,Uint8 g,Uint8 b){SDL_SetRenderDrawColor(renderer,r,g,b,255);};
+      auto rect=[&](float x,float y,float w,float h){SDL_FRect q{x,y,w,h}; SDL_RenderFillRect(renderer,&q);};
+      auto label=[&](float x,float y,const std::string &v){SDL_RenderDebugText(renderer,x,y,v.c_str());};
+      color(17,19,29); SDL_RenderClear(renderer);
+      color(247,81,91); label(14,10,"8PM MARIO PARTY 7");
+      color(210,216,229);
+      label(14,26,"Select a seat, then press Cross/A on that phone.");
+      for (int team=0;team<4;++team) {
+        for (int side=0;side<2;++side) {
+          const int seat=2*team+side;
+          const float x=side?246.0f:14.0f, y=42.0f+48.0f*team;
+          if (selected==seat) color(143,49,55);
+          else color(36,41,56);
+          rect(x,y,220,43);
+          color(236,240,249);
+          label(x+6,y+6,"TEAM "+std::to_string(team+1)+(side?" / RIGHT":" / LEFT"));
+          auto *pad=PartyDevice(m_party.id[seat]);
+          std::string name=pad&&SDL_GetGamepadName(pad)?SDL_GetGamepadName(pad):"Unassigned";
+          if(name.size()>25) name.resize(25);
+          color(pad?117:200,pad?226:199,pad?154:209);
+          label(x+6,y+23,name);
+        }
+      }
+      color(205,210,225);
+      label(14,236,std::to_string(m_party.Count())+"/8 assigned  |  "+std::to_string(m_party_devices.size())+" detected");
+      const auto button=[&](float x,float w,const char *name,bool enabled) {
+        if(enabled) color(89,48,55); else color(48,48,55);
+        rect(x,250,w,28); color(242,242,245); label(x+6,260,name);
+      };
+      button(14,104,"Auto (F2)",true); button(126,86,"Clear",true);
+      button(220,112,"Standard 4P",true); button(340,126,"Play (Enter)",m_party.Count()==8);
+      color(180,188,206); label(14,286,"Back/Select: hand off full pad. F9: restore split.");
+      label(14,301,"Choose 4-Team Battle or Deluxe Cruise in game.");
+      SDL_RenderPresent(renderer);
+      SDL_Delay(16);
+    }
+    SDL_DestroyRenderer(renderer); SDL_DestroyWindow(lobby);
+    if (!m_party_mode) ClosePartyDevices();
+    return accepted;
   }
 
   static GamepadState ReadGamepad(SDL_Gamepad *pad) {
@@ -253,16 +485,21 @@ private:
   StateSlotRequest m_state_slot{};
   std::array<SDL_Gamepad *, 4> m_pads{};  // by GameCube port; null: no pad there
   ControlBindings m_controls;
+  bool m_party_mode=false;
+  party::Seats m_party;
+  std::map<SDL_JoystickID,SDL_Gamepad*> m_party_devices;
+  std::string m_base_title;
 };
 
 } // namespace
 
 std::unique_ptr<Window> Window::Open(const std::string &title, int width, int height,
-                                       bool fullscreen, const ControlBindings &controls) {
+                                       bool fullscreen, const ControlBindings &controls, bool party_mode, bool party_lobby) {
   auto window = std::make_unique<SdlWindow>();
-  if (!window->Start(title, width, height, fullscreen, controls))
+  if (!window->Start(title, width, height, fullscreen, controls, party_mode, party_lobby))
     return nullptr;
   return window;
 }
 
 } // namespace gp7
+

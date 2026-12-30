@@ -1,0 +1,28 @@
+# 8PM architecture and validation
+
+## Controller boundary
+
+The decompilation symbols for HuPadRead and HuPad input arrays expose the original four GameCube pad interfaces. Native eight-player minigames already interpret two independent stick/trigger sets on each port. Rather than expand guest memory layouts or patch all game states, the host maps eight independent SDL gamepad instance IDs to eight seats, then composes four pad samples. Each person's left stick is routed to their team's main stick (left seat) or C-stick (right seat); either mapped shoulder action becomes L (left) or R (right). Shared face/menu buttons are OR-combined. This preserves the guest ABI and existing assets.
+
+The lobby selects arbitrary pairings using stable instance IDs for the session. Swapping an assigned controller swaps the two occupants. The runtime retains the device handles across lobby/game transition. Full-pad ownership per team is explicit via Back/Select; F9 restores split. The original game remains responsible for characters, team/mode rules and gameplay. No guest code or decompilation source is embedded.
+
+## Portable distribution
+
+The setup GUI uses the upstream disc extraction and static recompilation pipeline with the bundled compiler. Root-relative paths are resolved from the executable's current folder. Both the GUI and command-line launch routes explicitly set the game and save directories. Readiness requires the extracted game and upstream setup/module stamps. A release archive contains the host/tools only; the generated game folder remains local. Move the directory as a unit, not the executable alone.
+
+## Automated gates
+
+- Pure C++: eight seat isolation, swaps, duplicate prevention, independent stick/trigger routing, full-pad handoff, disconnect neutrality.
+- Save path suite: portable precedence, backup and migration behavior.
+- SDL virtual controller test: eight virtual gamepads, per-seat input isolation, ownership and reconnect.
+- Build, clean-repo audit, package audit, clean PATH startup checks after moving the extracted release to a different directory.
+
+## Real-game acceptance (not yet completed)
+
+1. Use a supported personal disc dump; compile, launch, restart and relocate entire installation to another drive.
+2. Connect eight QR Controller virtual DS4 devices. Assign deliberately out of order; swap players and observe the intended teams. Test each seat's stick and action.
+3. Navigate main menus, character selection, team selection, all available eight-player modes and rules, each native eight-player minigame (including shared face-button actions), results, next round and pause.
+4. Verify standard four-player minigames using the manual ownership handoff. Test disconnect/reconnect, menu control with arbitrary pairing, saves after restart, and Playnite fullscreen launch.
+5. Record any minigame-specific mapping exceptions. Automatic minigame identification, automatic handoff, and upgrading ordinary four-player minigames to eight distinct players are subsequent work.
+
+No real-disc or eight-phone test has been completed for this alpha. Passing the host tests does not prove guest compatibility.

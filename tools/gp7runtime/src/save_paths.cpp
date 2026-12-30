@@ -319,6 +319,8 @@ fs::path SystemLocalAppDataDir() {
 SaveRootResult ResolveSaveRoot(const SaveRootQuery &query, const SavePathEnv &env) {
   if (!query.save_dir_flag.empty())
     return {query.save_dir_flag, "--save-dir"};
+  if (!query.user_dir.empty())
+    return {query.user_dir, query.interactive ? "portable user-dir" : "user-dir (non-interactive)"};
   if (query.interactive) {
     const fs::path docs = env.documents_dir.has_value() ? *env.documents_dir : SystemDocumentsDir();
     if (!docs.empty())
@@ -332,12 +334,8 @@ SaveRootResult ResolveSaveRoot(const SaveRootQuery &query, const SavePathEnv &en
 #endif
     if (!data.empty())
       return {data / "Mario Party 7 Recompiled", "data folder (no Documents folder)"};
-    if (!query.user_dir.empty())
-      return {query.user_dir, "user-dir (Documents unavailable)"};
     return {{}, "none (Documents unavailable)"};
   }
-  if (!query.user_dir.empty())
-    return {query.user_dir, "user-dir (non-interactive)"};
   return {{}, "none (no --user-dir)"};
 }
 
@@ -616,3 +614,4 @@ bool BackupSaves(const fs::path &save_root, int max_backups, const std::string &
 }
 
 } // namespace gp7
+

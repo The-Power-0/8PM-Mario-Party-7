@@ -52,11 +52,11 @@ namespace fs = std::filesystem;
 namespace
 {
 constexpr wchar_t kWindowClass[] = L"MP7RecompPortableWindow";
-constexpr wchar_t kTitle[] = L"Mario Party 7 Recompiled - Portable Setup";
+constexpr wchar_t kTitle[] = L"8PM Mario Party 7 - Portable Setup";
 constexpr wchar_t kPrepareExe[] = L"MP7RecompPrepare.exe";
 // The game's program: the native host (no emulator core, no JIT).
 constexpr wchar_t kRunnerExe[] = L"MP7NativeHost.exe";
-constexpr wchar_t kShortcutName[] = L"Mario Party 7 Recompiled.lnk";
+constexpr wchar_t kShortcutName[] = L"8PM Mario Party 7.lnk";
 
 enum ControlId : int
 {
@@ -271,7 +271,10 @@ bool IsInside(const fs::path& inner, const fs::path& outer)
 bool IsSetUp(const fs::path& install)
 {
   std::error_code ec;
-  return fs::is_regular_file(install / L"user" / L"Game" / L"sys" / L"main.dol", ec);
+  return fs::is_regular_file(install / L"user" / L"Game" / L"sys" / L"main.dol", ec) &&
+         fs::is_regular_file(install / L"user" / L"Game" / L"sys" / L"boot.bin", ec) &&
+         fs::is_regular_file(install / L"user" / L"setup.ok", ec) &&
+         fs::is_regular_file(install / L"user" / L"StaticRecompModules" / L"module.ok", ec);
 }
 
 void PostString(UINT message, WPARAM wparam, std::wstring text)
@@ -519,7 +522,7 @@ bool WritePlayBat(const fs::path& install, std::wstring* error)
   }
   bat << "@echo off\r\n"
          "start \"\" \"%~dp0MP7NativeHost.exe\" --game \"%~dp0user\\Game\" --user-dir "
-         "\"%~dp0user\" --window %*\r\n";
+         "\"%~dp0user\" --save-dir \"%~dp0user\" --window --8pm --no-mic %*\r\n";
   return static_cast<bool>(bat);
 }
 
@@ -537,7 +540,7 @@ bool CreateDesktopShortcut(const fs::path& install, std::wstring* error)
   const fs::path runner = install / kRunnerExe;
   const std::wstring arguments =
       BuildCommandLine({L"--game", (install / L"user" / L"Game").wstring(), L"--user-dir",
-                        (install / L"user").wstring(), L"--window"});
+                        (install / L"user").wstring(), L"--save-dir", (install / L"user").wstring(), L"--window", L"--8pm", L"--no-mic"});
 
   IShellLinkW* link = nullptr;
   if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
@@ -550,7 +553,7 @@ bool CreateDesktopShortcut(const fs::path& install, std::wstring* error)
   link->SetArguments(arguments.c_str());
   link->SetWorkingDirectory(install.c_str());
   link->SetIconLocation(runner.c_str(), 0);
-  link->SetDescription(L"Mario Party 7 Recompiled");
+  link->SetDescription(L"8PM Mario Party 7");
   IPersistFile* file = nullptr;
   HRESULT hr = link->QueryInterface(IID_PPV_ARGS(&file));
   if (SUCCEEDED(hr))
@@ -703,7 +706,7 @@ void Play()
   const fs::path runner = install / kRunnerExe;
   std::wstring command =
       BuildCommandLine({runner.wstring(), L"--game", (install / L"user" / L"Game").wstring(),
-                        L"--user-dir", (install / L"user").wstring(), L"--window"});
+                        L"--user-dir", (install / L"user").wstring(), L"--save-dir", (install / L"user").wstring(), L"--window", L"--8pm", L"--no-mic"});
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   PROCESS_INFORMATION process{};
@@ -789,7 +792,7 @@ void CreateControls()
   title_font.lfWeight = FW_SEMIBOLD;
   g_ui.title_font = CreateFontIndirectW(&title_font);
 
-  g_ui.title = MakeControl(L"STATIC", L"Mario Party 7 Recompiled", SS_LEFT, 0);
+  g_ui.title = MakeControl(L"STATIC", L"8PM Mario Party 7", SS_LEFT, 0);
   SendMessageW(g_ui.title, WM_SETFONT, reinterpret_cast<WPARAM>(g_ui.title_font), TRUE);
   g_ui.intro = MakeControl(
       L"STATIC",
@@ -1012,6 +1015,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show)
   InitCommonControlsEx(&controls);
 
   g_exe_dir = ExecutableDirectory();
+  if (command_line && std::wstring(command_line) == L"--play" && IsSetUp(g_exe_dir)) {
+    const auto runner = g_exe_dir / kRunnerExe;
+    auto command = BuildCommandLine({runner.wstring(), L"--game", (g_exe_dir / L"user" / L"Game").wstring(),
+      L"--user-dir", (g_exe_dir / L"user").wstring(), L"--save-dir", (g_exe_dir / L"user").wstring(),
+      L"--window", L"--8pm", L"--no-mic", L"--fullscreen", L"--skip-settings"});
+    STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(runner.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        g_exe_dir.c_str(), &startup, &process)) {
+      MessageBoxW(nullptr, L"Unable to start the local runtime. Run Setup again.", kTitle, MB_ICONERROR);
+      CoUninitialize(); return 1;
+    }
+    CloseHandle(process.hThread);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD result=1; GetExitCodeProcess(process.hProcess,&result);
+    CloseHandle(process.hProcess); CoUninitialize();
+    return static_cast<int>(result);
+  }
 
   g_job = CreateJobObjectW(nullptr, nullptr);
   if (g_job)
@@ -1066,3 +1087,4 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show)
   CoUninitialize();
   return 0;
 }
+

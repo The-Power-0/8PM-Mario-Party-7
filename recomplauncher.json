@@ -1,8 +1,8 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "name": "Mario Party 7 Recompiled",
-  "repo": "Vyzroh/mp7-recomp",
+  "name": "8PM Mario Party 7",
+  "repo": "The-Power-0/8PM-Mario-Party-7",
   "inputs": [
     {
       "id": "game",
@@ -62,6 +62,8 @@
       "--save-dir",
       "{data}",
       "--window",
+      "--8pm",
+      "--no-mic",
       "--skip-settings"
     ]
   },
@@ -442,3 +444,4 @@
     "18": "Netplay: the connection to the other player was lost."
   }
 }
+

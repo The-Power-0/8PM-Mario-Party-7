@@ -101,20 +101,23 @@ int main() {
     const auto r2 = gp7::ResolveSaveRoot({explicit_dir, user, false}, env);
     CHECK(r2.root == explicit_dir && r2.reason == "--save-dir");
 
-    // Interactive without --save-dir uses Documents\My Games\Mario Party 7 Recompiled.
+    // A portable user directory takes precedence over system folders.
     const auto r3 = gp7::ResolveSaveRoot({{}, user, true}, env);
-    CHECK(r3.root == docs / "My Games" / "Mario Party 7 Recompiled");
-    CHECK(r3.reason.find("Documents") != std::string::npos);
+    CHECK(r3.root == user);
+    CHECK(r3.reason.find("portable") != std::string::npos);
+    const auto fallback = gp7::ResolveSaveRoot({{}, {}, true}, env);
+    CHECK(fallback.root == docs / "My Games" / "Mario Party 7 Recompiled");
 
     // Interactive when Documents is unavailable falls back to --user-dir.
     const gp7::SavePathEnv no_docs{fs::path{}, tmp.path / "FakeLocal"};
     const auto r4 = gp7::ResolveSaveRoot({{}, user, true}, no_docs);
     CHECK(r4.root == user);
 
-    // Without Documents, the data folder (XDG on Linux) comes before --user-dir.
+    // Even with an XDG data directory, portable user-dir is preferred.
     const gp7::SavePathEnv data_only{fs::path{}, tmp.path / "FakeLocal", tmp.path / "FakeData"};
     const auto r7 = gp7::ResolveSaveRoot({{}, user, true}, data_only);
-    CHECK(r7.root == tmp.path / "FakeData" / "Mario Party 7 Recompiled");
+    CHECK(r7.root == user);
+    CHECK(gp7::ResolveSaveRoot({{}, {}, true}, data_only).root == tmp.path / "FakeData" / "Mario Party 7 Recompiled");
 
     // Non-interactive (automation) uses --user-dir and never Documents.
     const auto r5 = gp7::ResolveSaveRoot({{}, user, false}, env);
@@ -386,7 +389,7 @@ int main() {
     const fs::path local_app = case_dir / fs::path(L"Local_\u00E9\u0416");
     const gp7::SavePathEnv env{docs, local_app};
 
-    const auto resolved = gp7::ResolveSaveRoot({{}, user_dir, true}, env);
+    const auto resolved = gp7::ResolveSaveRoot({{}, {}, true}, env);
     const fs::path save_root = resolved.root;
     const std::string utf8_root = gp7::PathToUtf8(save_root);
     CHECK(!utf8_root.empty());
@@ -487,3 +490,4 @@ int main() {
   std::printf("save_paths_test: %d checks OK\n", g_checks);
   return 0;
 }
+

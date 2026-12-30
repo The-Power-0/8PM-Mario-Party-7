@@ -154,7 +154,63 @@ int main(int argc, char **) {
   close.type = SDL_EVENT_QUIT;
   SDL_PushEvent(&close);
   CHECK(!window->Pump());
+  SDL_DetachVirtualJoystick(ids[0]);
+  SDL_DetachVirtualJoystick(ids[2]);
   window.reset();
+
+  // 8PM: eight virtual phones, one left stick per human, two per GC port.
+  CHECK(SDL_InitSubSystem(SDL_INIT_GAMEPAD));
+  Motor party_motors[8];
+  SDL_JoystickID phones[8];
+  for (int i=0;i<8;++i) {
+    phones[i]=Attach(&party_motors[i]);
+    CHECK(phones[i]!=0);
+  }
+  window=gp7::Window::Open("8PM virtual phones",320,240,false,gp7::DefaultControlBindings(),true,false);
+  if (!window) { std::printf("no 8PM window\n"); return 2; }
+  PumpAll(*window);
+  for (int i=0;i<8;++i) {
+    Stick(phones[i],SDL_GAMEPAD_AXIS_LEFTX,i%2 ? -32768 : 32767);
+  }
+  PumpAll(*window);
+  for (int t=0;t<4;++t) {
+    CHECK(window->Pad(t).isConnected);
+    CHECK(window->Pad(t).stickX==255);
+    CHECK(window->Pad(t).substickX==0);
+  }
+  for (int i=0;i<8;++i) Stick(phones[i],SDL_GAMEPAD_AXIS_LEFTX,0);
+  PumpAll(*window);
+  for (int i=0;i<8;++i) {
+    Stick(phones[i],SDL_GAMEPAD_AXIS_LEFTX,32767);
+    PumpAll(*window);
+    for (int t=0;t<4;++t) {
+      CHECK(window->Pad(t).stickX==(i==2*t ? 255:128));
+      CHECK(window->Pad(t).substickX==(i==2*t+1 ? 255:128));
+    }
+    Stick(phones[i],SDL_GAMEPAD_AXIS_LEFTX,0);
+    PumpAll(*window);
+  }
+  Press(phones[1],SDL_GAMEPAD_BUTTON_BACK,true);
+  Stick(phones[1],SDL_GAMEPAD_AXIS_LEFTX,32767);
+  PumpAll(*window);
+  CHECK(window->Pad(0).stickX==255);
+  CHECK(window->Pad(0).substickX==128);
+  Key(SDL_SCANCODE_F9);
+  PumpAll(*window);
+  CHECK(window->Pad(0).stickX==128 && window->Pad(0).substickX==255);
+  SDL_DetachVirtualJoystick(phones[0]);
+  PumpAll(*window);
+  CHECK(window->Pad(0).stickX==128 && window->Pad(0).substickX==255);
+  phones[0]=Attach(&party_motors[0]);
+  PumpAll(*window);
+  Press(phones[0],SDL_GAMEPAD_BUTTON_SOUTH,true);
+  Stick(phones[0],SDL_GAMEPAD_AXIS_LEFTX,32767);
+  PumpAll(*window);
+  CHECK(window->Pad(0).stickX==255 && window->Pad(0).substickX==255);
+  for (auto id:phones) SDL_DetachVirtualJoystick(id);
+  window.reset();
+  SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
   std::printf(s_failed ? "%d checks failed\n" : "PASS\n", s_failed);
   return s_failed != 0;
 }
+

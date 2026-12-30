@@ -1672,7 +1672,7 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
       : FitWindowHeight(static_cast<int>(kBaseHeight * display_scale));
 
   SDL_Window *window = SDL_CreateWindow(
-      "Mario Party 7 Recompiled — Settings", win_w, win_h,
+      "8PM Mario Party 7 — Settings", win_w, win_h,
       SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   if (!window) {
     std::fprintf(stderr, "[settings] SDL_CreateWindow failed: %s\n", SDL_GetError());
@@ -2499,3 +2499,4 @@ SettingsResult RunSettingsScreen(const std::filesystem::path &user_dir,
 }
 
 }  // namespace gp7
+

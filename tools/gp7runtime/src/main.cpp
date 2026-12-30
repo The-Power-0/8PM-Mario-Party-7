@@ -149,7 +149,8 @@ int Usage(std::FILE *out = stderr) {
                "       (--module is optional: the host finds it in {user}/StaticRecompModules or next to\n"
                "        the program)  [--no-mic]  [--netplay-port <port>]\n"
                "       [--native-io <parts>] [--user-dir <folder>] [--save-dir <folder>] [--seconds <n>]\n"
-               "       (--save-dir is the folder that contains GC/; overrides the default save location)\n"
+               "       (--save-dir is the folder that contains GC/; defaults to --user-dir)\n"
+               "       [--8pm] (local eight-controller team lobby; not netplay)\n"
                "       [--deterministic] [--rtc <seconds since 2000>] [--pace]\n"
                "       [--watchdog <seconds, 0 = off>] [--audio <none|cubeb|sdl>] [--no-gpu-thread]\n"
                "       [--no-poll-skip]  (run every iteration of the disc poll loops)\n"
@@ -594,6 +595,7 @@ int Run(int argc, char **argv) {
   bool windowed = false, unthrottled = false, gpu_thread = true;
   bool headless_set = false, seconds_set = false, deterministic_flag = false, netplay_check_set = false;
   bool force_settings = false, skip_settings = false;
+  bool party_mode = false;
   bool no_mic = false, no_mic_set = false;
   int pin_threads = -1;  // -1: on with --window (one game on the PC), off for batches
   std::uint64_t rtc = 0;
@@ -659,6 +661,7 @@ int Run(int argc, char **argv) {
     }
     else if (arg == "--fullscreen") fullscreen_flag = 1;
     else if (arg == "--no-fullscreen") fullscreen_flag = 0;
+    else if (arg == "--8pm") party_mode = true;
     else if (arg == "--settings") force_settings = true;
     else if (arg == "--skip-settings") skip_settings = true;
     else if (arg == "--show-fps") show_fps_flag = 1;
@@ -776,6 +779,13 @@ int Run(int argc, char **argv) {
   const fs::path user_path = user;
 #endif
 
+  // The 8PM launcher always provides a local user directory; no implicit
+  // write to Documents, even when the folder is relocated.
+  if (party_mode && (!windowed || user_path.empty())) {
+    std::fprintf(stderr, "--8pm requires --window and --user-dir\n");
+    return Usage();
+  }
+  if (party_mode) { no_mic = true; no_mic_set = true; }
   // The disc decides the region (addresses, libraries, saves, 50 or 60 Hz), and everything below
   // may ask for it. A missing or unsupported disc is reported by CheckDisc further down.
   if (game.empty() && !user_path.empty())
@@ -828,6 +838,10 @@ int Run(int argc, char **argv) {
       // Host / Join: the lobby, with the nickname, port, buffer (and address) the window
       // just saved to config.ini.
       if (s_res == gp7::SettingsResult::Host || s_res == gp7::SettingsResult::Join) {
+        if (party_mode) {
+          std::fprintf(stderr, "--8pm is local only; launch standard mode for netplay\n");
+          return kCouldNotStart;
+        }
         netplay_on = netplay_lobby = true;
         netplay_options.host = s_res == gp7::SettingsResult::Host;
         std::printf("[native] settings: %s a netplay party\n", netplay_options.host ? "hosting" : "joining");
@@ -1292,7 +1306,7 @@ int Run(int argc, char **argv) {
   std::printf("[native] saves: %s (%s)\n",
               save_root.empty() ? "none" : gp7::PathToUtf8(save_root / "GC").c_str(),
               save_resolved.reason.c_str());
-  if (!save_root.empty() && (interactive_saves || !save_dir_path.empty()))
+  if (!party_mode && !save_root.empty() && (interactive_saves || !save_dir_path.empty()))
     gp7::MigrateSavesIfNeeded(save_root, user_path, exe_dir, {}, {region.save_folder, region.game_code});
   gp7::NativeHost host(core, save_root);
   if (region.pal) {
@@ -1307,6 +1321,10 @@ int Run(int argc, char **argv) {
   if (cheats.Any())
     host.SetCheats(&cheats);
 
+  if (party_mode && (netplay_on || netplay_menu || netplay_lobby)) {
+    std::fprintf(stderr, "--8pm is local only; launch without --8pm for netplay\n");
+    return kCouldNotStart;
+  }
   std::unique_ptr<gp7::Netplay> netplay;
   std::string fingerprint;
   gp7::Netplay::CardExchange card_exchange;
@@ -1469,9 +1487,9 @@ int Run(int argc, char **argv) {
     if (windowed) {
       const bool wide = aspect == "16:9" || aspect == "stretch";
       // Key and gamepad layout: config.ini [Controls] (local only, never sent to a peer).
-      window = gp7::Window::Open("Mario Party 7", wide ? 1280 : 960, 720, fullscreen,
+      window = gp7::Window::Open("8PM Mario Party 7", wide ? 1280 : 960, 720, fullscreen,
                                  user_path.empty() ? gp7::DefaultControlBindings()
-                                                   : gp7::LoadControlsFromUserDir(user_path));
+                                                   : gp7::LoadControlsFromUserDir(user_path), party_mode);
       if (!window)
         return kCouldNotStart;
     }
@@ -1735,3 +1753,4 @@ int Run(int argc, char **argv) {
 }
 
 } // namespace
+

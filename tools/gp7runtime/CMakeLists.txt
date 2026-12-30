@@ -376,3 +376,11 @@ target_include_directories(gp7-savestate-test PRIVATE
 if(WIN32)
   target_compile_definitions(gp7-savestate-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 endif()
+
+
+# 8PM routing: deterministic, game-independent test of all eight seats.
+add_executable(gp7-8pm-input-test tests/party_input_test.cpp)
+set_target_properties(gp7-8pm-input-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(gp7-8pm-input-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

@@ -263,7 +263,7 @@ def collect_release_files() -> list[tuple[Path, str]]:
         gui = BUILD_DIR / "MP7RecompPortable.exe"
         if not gui.is_file():
             raise FileNotFoundError(f"Missing built binary: {gui}. Build the mp7-setup-gui target.")
-        files.append((gui, gui.name))
+        files.append((gui, "8PM-Mario-Party-7.exe"))
 
     # Bundle portable open-source static-recomp module SDK (zero game data) so
     # MP7RecompPrepare can compile gGP7E01_recomp and gGP7E01_overlays locally.
@@ -364,7 +364,7 @@ def main() -> int:
     arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
 
     if sys_name == "Windows":
-        out_path = out_dir / f"MP7Recomp-v{ver}-Windows-{arch}.zip"
+        out_path = out_dir / f"8PM-Mario-Party-7-v{ver}-Windows-{arch}.zip"
         with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for src, arc in files:
                 zf.write(src, arc)
@@ -372,7 +372,7 @@ def main() -> int:
             audit_archive_entries(zf.namelist())
     else:
         os_tag = "macOS" if sys_name == "Darwin" else "Linux"
-        out_path = out_dir / f"MP7Recomp-v{ver}-{os_tag}-{arch}.tar.xz"
+        out_path = out_dir / f"8PM-Mario-Party-7-v{ver}-{os_tag}-{arch}.tar.xz"
         programs = {*PROGRAMS, "zig/zig"}
 
         def keep_runnable(info: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -401,3 +401,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
