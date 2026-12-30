@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <utility>
 #include <map>
+#include <random>
 #include <string>
 
 namespace gp7 {
@@ -39,6 +40,7 @@ public:
   bool Start(const std::string &title, int width, int height, bool fullscreen,
              const ControlBindings &controls, bool party_mode, bool party_lobby, DisplayOutput display_output) {
     m_controls = controls;
+    m_base_title = title;
     m_party_mode = party_mode;
     m_display_output = display_output;
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
@@ -48,7 +50,7 @@ public:
     if (m_party_mode && party_lobby) {
       // Selection uses a separate window before the renderer starts. Keep SDL
       // and the opened devices alive so instance IDs cannot be reordered.
-      if (!RunPartyLobby()) return false;
+      if (!RunPartyLobby(fullscreen)) return false;
     } else if (m_party_mode) {
       ScanPartyDevices();
       AutoAssignParty();
@@ -89,6 +91,7 @@ public:
       return false;
     }
     m_window_id = SDL_GetWindowID(m_window);
+    if (m_party_mode) UpdatePartyTitle();
     m_watch_installed = SDL_AddEventWatch(WindowActivityWatch, this);
     if (!m_party_mode) {
       int count = 0;
@@ -103,6 +106,16 @@ public:
   void *NativeHandle() override { return m_handle; }
   void *DisplayConnection() override { return m_display; }
   std::string Kind() override { return m_kind; }
+
+  bool IsPartyMode() const override { return m_party_mode; }
+  void ObservePartyScene(const party::Scene& scene) override {
+    if (!m_party_mode || !m_route.Observe(scene)) return;
+    StopRumble();
+    std::printf("[8pm] scene %s (%d): auto %s\n",
+                scene.name.empty() ? "unknown" : scene.name.c_str(),
+                scene.overlay, party::SceneModeName(scene.mode));
+    UpdatePartyTitle();
+  }
 
   bool Pump() override {
     SDL_Event event;
@@ -121,8 +134,19 @@ public:
         } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F10) {
           m_overlay_toggle = true;
         } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F9 && m_party_mode) {
-          m_party.owner.fill(party::Owner::Split);
-          std::printf("[8pm] all teams restored to split controls\n");
+          if (event.key.mod & SDL_KMOD_SHIFT) {
+            m_route.Auto();
+            std::printf("[8pm] automatic input routing restored\n");
+          } else {
+            m_route.ForceSplit();
+            std::printf("[8pm] split controls forced for this scene (Shift+F9 returns to auto)\n");
+          }
+          StopRumble();
+          UpdatePartyTitle();
+        } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F2 &&
+                   m_party_mode && m_party.Count() < party::kSeats) {
+          m_reclaim_seat = m_party.NextEmpty(m_reclaim_seat);
+          std::printf("[8pm] recovery seat P%d: press Cross/A on the replacement phone\n", m_reclaim_seat+1);
           UpdatePartyTitle();
         } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_ESCAPE) {
           m_escape = true;
@@ -150,21 +174,33 @@ public:
           const auto id = event.gbutton.which;
           const int seat = m_party.Find(id);
           if (seat >= 0 && event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
-            m_party.ToggleOwner(seat);
-            std::printf("[8pm] team %d: %s\n", seat / 2 + 1, OwnerName(m_party.owner[seat / 2]));
+            m_route.Toggle(seat);
+            StopRumble();
+            std::printf("[8pm] team %d: %s\n", seat / 2 + 1, OwnerName(EffectiveOwner(seat/2)));
             UpdatePartyTitle();
           } else if (seat < 0 && event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH &&
-                     m_party.Count() == 7 && m_party_devices.contains(id)) {
-            // Never guess when multiple seats are empty. A single replacement
-            // must explicitly press its confirm button to reclaim the seat.
-            m_party.Assign(m_party.FirstEmpty(), id);
-            UpdatePartyTitle();
+                     m_party_devices.contains(id)) {
+            int target = m_party.Count() == 7 ? m_party.FirstEmpty() : m_reclaim_seat;
+            if (target >= 0 && target < party::kSeats && !m_party.id[target] &&
+                m_party.Assign(target,id)) {
+              m_party.ready[target]=true;
+              m_reclaim_seat=-1;
+              std::printf("[8pm] P%d reclaimed\n",target+1);
+              UpdatePartyTitle();
+            }
           }
         }
         break;
       case SDL_EVENT_GAMEPAD_REMOVED:
         if (m_party_mode) {
+          const int lost=m_party.Find(event.gdevice.which);
           RemovePartyDevice(event.gdevice.which);
+          if (lost>=0) {
+            m_reclaim_seat=-1;
+            std::fprintf(stderr,"[8pm] P%d disconnected. %s\n",lost+1,
+                m_party.Count()==7 ? "Press Cross/A on a replacement." :
+                "Press F2 to select a vacant seat, then Cross/A on its replacement.");
+          }
           UpdatePartyTitle();
           break;
         }
@@ -192,7 +228,7 @@ public:
       if (port < 0 || port >= party::kTeams) return;
       if (on && !(SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS)) on = false;
       for (int seat = port * 2; seat < port * 2 + 2; ++seat) {
-        const auto owner = m_party.owner[port];
+        const auto owner = EffectiveOwner(port);
         const bool active = owner == party::Owner::Split ||
             owner == (seat % 2 ? party::Owner::Right : party::Owner::Left);
         if (auto *pad = PartyDevice(m_party.id[seat]))
@@ -256,7 +292,11 @@ public:
         if (!pad || !SDL_GamepadConnected(pad)) return neutral;
         return PadFromGamepad(m_controls, ReadGamepad(pad));
       };
-      return party::Compose(read(2*port), read(2*port+1), m_party.owner[port], PAD_TRIGGER_L, PAD_TRIGGER_R);
+      const auto left=read(2*port), right=read(2*port+1);
+      if (m_route.SharedNavigation(port))
+        return party::ComposeMenu(left,right,PAD_TRIGGER_L,PAD_TRIGGER_R);
+      return party::Compose(left,right,m_route.Effective(port,left.isConnected,right.isConnected),
+                            PAD_TRIGGER_L,PAD_TRIGGER_R);
     }
     GCPadStatus status{};
     if (port >= 0 && port < static_cast<int>(m_pads.size()) && m_pads[port])
@@ -367,6 +407,13 @@ private:
       if (m_party.Find(id) < 0 && m_party.FirstEmpty() >= 0)
         m_party.Assign(m_party.FirstEmpty(), id);
   }
+  party::Owner EffectiveOwner(int port) const {
+    const auto connected=[&](int seat) {
+      auto* pad=PartyDevice(m_party.id[seat]);
+      return pad && SDL_GamepadConnected(pad);
+    };
+    return m_route.Effective(port,connected(port*2),connected(port*2+1));
+  }
   static const char *OwnerName(party::Owner owner) {
     switch (owner) {
       case party::Owner::Left: return "LEFT";
@@ -377,41 +424,87 @@ private:
   void UpdatePartyTitle() {
     if (!m_window) return;
     std::string title = m_base_title.empty() ? "8PM Mario Party 7" : m_base_title;
-    title += " | 8PM " + std::to_string(m_party.Count()) + "/8";
+    title += " | 8PM " + std::to_string(m_party.Count()) + "/8 AUTO:" +
+             party::SceneModeName(m_route.current.mode);
     for (int t=0;t<party::kTeams;++t)
-      title += " T" + std::to_string(t+1) + ":" + OwnerName(m_party.owner[t]);
+      title += " T" + std::to_string(t+1) + ":" + OwnerName(EffectiveOwner(t));
+    if (m_party.Count()<party::kSeats) {
+      if (m_reclaim_seat>=0)
+        title += " | Reclaim P" + std::to_string(m_reclaim_seat+1) + ": Cross/A";
+      else title += m_party.Count()==7 ? " | Replacement: Cross/A" : " | F2: select missing seat";
+    }
     SDL_SetWindowTitle(m_window, title.c_str());
   }
-  // Minimal original team-assignment screen: no game assets and no guest
-  // calls. A selected slot is claimed by the phone's confirm button;
-  // claiming from another slot swaps the two people.
-  bool RunPartyLobby() {
-    SDL_Window *lobby = SDL_CreateWindow("8PM Mario Party 7 - Team assignment",960,640,0);
+
+  // Every seat is confirmed separately. Auto-fill does not silently mark a
+  // device ready; the host may explicitly Ready all when testing virtual pads.
+  bool RunPartyLobby(bool fullscreen) {
+    SDL_Window *lobby = SDL_CreateWindow("8PM Mario Party 7 - Party Lobby",1280,720,
+                                        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!lobby) return false;
+    if (fullscreen) SDL_SetWindowFullscreen(lobby,true);
     SDL_Renderer *renderer = SDL_CreateRenderer(lobby,nullptr);
     if (!renderer) { SDL_DestroyWindow(lobby); return false; }
-    SDL_SetRenderLogicalPresentation(renderer,480,320,SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    SDL_SetRenderLogicalPresentation(renderer,640,360,SDL_LOGICAL_PRESENTATION_LETTERBOX);
     ScanPartyDevices();
     int selected=0;
+    bool explicit_selection=false;
     bool running=true, accepted=false;
-    auto select = [&](int seat) { selected=std::clamp(seat,0,7); };
+    std::string notice="Connect 8 phones. Press Cross/A to claim a seat and ready up.";
+    std::mt19937 random(static_cast<unsigned>(SDL_GetTicks()));
+    auto select = [&](int seat) { selected=std::clamp(seat,0,7); explicit_selection=true; };
+    auto next_free = [&] {
+      const auto slot=m_party.FirstEmpty();
+      if (slot>=0) selected=slot;
+      explicit_selection=false;
+    };
     auto claim = [&](SDL_JoystickID id) {
       if (!PartyDevice(id)) return;
-      m_party.Assign(selected,id);
-      if (m_party.FirstEmpty()>=0) selected=m_party.FirstEmpty();
+      const int old=m_party.Find(id);
+      if (old>=0 && !explicit_selection) {
+        m_party.ready[old]=!m_party.ready[old];
+        notice="P"+std::to_string(old+1)+(m_party.ready[old]?" is ready.":" is not ready.");
+        return;
+      }
+      if (old<0 && m_party.id[selected]) {
+        const int empty=m_party.FirstEmpty();
+        if(empty<0) { notice="All seats are occupied."; return; }
+        selected=empty;
+      }
+      if (!m_party.Assign(selected,id)) return;
+      m_party.ready[selected]=true;
+      notice="P"+std::to_string(selected+1)+" is ready.";
+      if (old>=0 && old!=selected) notice+=" Swapped seat must reconfirm.";
+      next_free();
+    };
+    auto auto_fill=[&] {
+      AutoAssignParty(); next_free();
+      notice="Auto assigned. Confirm on each phone, or use READY ALL.";
+    };
+    auto shuffle=[&] {
+      if (m_party.Shuffle(random)) {
+        explicit_selection=false;
+        notice="Teams shuffled. Press Cross/A on each phone to reconfirm.";
+      } else notice="Connect all 8 players before shuffling.";
+    };
+    auto play=[&] {
+      if(m_party.AllReady()) { accepted=true; running=false; }
+      else notice="All eight players must be assigned and ready.";
     };
     auto click = [&](float x,float y) {
-      if (y>=42 && y<234) {
-        const int team=static_cast<int>((y-42)/48);
-        if (team>=0 && team<4) {
-          if (x>=14 && x<234) select(team*2);
-          else if (x>=246 && x<466) select(team*2+1);
-        }
-      } else if (y>=250 && y<278) {
-        if (x>=14 && x<118) AutoAssignParty();
-        else if (x>=126 && x<212) { m_party.Clear(); selected=0; }
-        else if (x>=220 && x<332) { accepted=true; running=false; m_party_mode=false; }
-        else if (x>=340 && x<466 && m_party.Count()==8) { accepted=true; running=false; }
+      for (int team=0;team<4;++team) {
+        const float tx=16.f+(team%2)*310.f,ty=55.f+(team/2)*112.f;
+        if (x>=tx+7 && x<tx+295)
+          for (int side=0;side<2;++side)
+            if (y>=ty+24.f+side*35 && y<ty+56.f+side*35) select(team*2+side);
+      }
+      if (y>=294 && y<322) {
+        if(x>=16 && x<111) auto_fill();
+        else if(x>=119 && x<214) shuffle();
+        else if(x>=222 && x<290) { m_party.Clear(); selected=0; explicit_selection=false; notice="Seats cleared."; }
+        else if(x>=298 && x<396) { m_party.ReadyAll(); explicit_selection=false; notice="Assigned devices marked ready."; }
+        else if(x>=404 && x<510) { accepted=true; running=false; m_party_mode=false; }
+        else if(x>=518 && x<624) play();
       }
     };
     while (running) {
@@ -421,23 +514,26 @@ private:
             (e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID==SDL_GetWindowID(lobby))) {
           running=false;
         } else if (e.type==SDL_EVENT_GAMEPAD_ADDED) AddPartyDevice(e.gdevice.which);
-        else if (e.type==SDL_EVENT_GAMEPAD_REMOVED) RemovePartyDevice(e.gdevice.which);
-        else if (e.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button==SDL_GAMEPAD_BUTTON_SOUTH)
-          claim(e.gbutton.which);
-        else if (e.type==SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button==SDL_BUTTON_LEFT) {
+        else if (e.type==SDL_EVENT_GAMEPAD_REMOVED) {
+          const int seat=m_party.Find(e.gdevice.which);
+          RemovePartyDevice(e.gdevice.which);
+          if(seat>=0) { notice="P"+std::to_string(seat+1)+" disconnected."; next_free(); }
+        } else if (e.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+          if (e.gbutton.button==SDL_GAMEPAD_BUTTON_SOUTH) claim(e.gbutton.which);
+          else if(e.gbutton.button==SDL_GAMEPAD_BUTTON_START && m_party.Find(e.gbutton.which)>=0 && m_party.AllReady()) play();
+        } else if (e.type==SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button==SDL_BUTTON_LEFT &&
+                   e.button.windowID==SDL_GetWindowID(lobby)) {
           SDL_ConvertEventToRenderCoordinates(renderer,&e);
           click(e.button.x,e.button.y);
         } else if (e.type==SDL_EVENT_KEY_DOWN && !e.key.repeat) {
           switch(e.key.scancode) {
             case SDL_SCANCODE_ESCAPE: running=false; break;
-            case SDL_SCANCODE_UP: select(selected-2); break;
-            case SDL_SCANCODE_DOWN: select(selected+2); break;
-            case SDL_SCANCODE_LEFT: select(selected-(selected%2)); break;
-            case SDL_SCANCODE_RIGHT: select(selected+(1-selected%2)); break;
-            case SDL_SCANCODE_F2: AutoAssignParty(); break;
-            case SDL_SCANCODE_RETURN:
-              if (m_party.Count()==8) { accepted=true; running=false; }
-              break;
+            case SDL_SCANCODE_UP: case SDL_SCANCODE_LEFT: select(selected-1); break;
+            case SDL_SCANCODE_DOWN: case SDL_SCANCODE_RIGHT: select(selected+1); break;
+            case SDL_SCANCODE_F2: auto_fill(); break;
+            case SDL_SCANCODE_F3: shuffle(); break;
+            case SDL_SCANCODE_F4: m_party.ReadyAll(); explicit_selection=false; notice="Assigned devices marked ready."; break;
+            case SDL_SCANCODE_RETURN: play(); break;
             default: break;
           }
         }
@@ -445,37 +541,63 @@ private:
       if (!running) break;
       auto color=[&](Uint8 r,Uint8 g,Uint8 b){SDL_SetRenderDrawColor(renderer,r,g,b,255);};
       auto rect=[&](float x,float y,float w,float h){SDL_FRect q{x,y,w,h}; SDL_RenderFillRect(renderer,&q);};
+      auto border=[&](float x,float y,float w,float h){SDL_FRect q{x,y,w,h}; SDL_RenderRect(renderer,&q);};
       auto label=[&](float x,float y,const std::string &v){SDL_RenderDebugText(renderer,x,y,v.c_str());};
-      color(17,19,29); SDL_RenderClear(renderer);
-      color(247,81,91); label(14,10,"8PM MARIO PARTY 7");
-      color(210,216,229);
-      label(14,26,"Select a seat, then press Cross/A on that phone.");
-      for (int team=0;team<4;++team) {
-        for (int side=0;side<2;++side) {
-          const int seat=2*team+side;
-          const float x=side?246.0f:14.0f, y=42.0f+48.0f*team;
-          if (selected==seat) color(143,49,55);
-          else color(36,41,56);
-          rect(x,y,220,43);
-          color(236,240,249);
-          label(x+6,y+6,"TEAM "+std::to_string(team+1)+(side?" / RIGHT":" / LEFT"));
-          auto *pad=PartyDevice(m_party.id[seat]);
-          std::string name=pad&&SDL_GetGamepadName(pad)?SDL_GetGamepadName(pad):"Unassigned";
-          if(name.size()>25) name.resize(25);
-          color(pad?117:200,pad?226:199,pad?154:209);
-          label(x+6,y+23,name);
+      constexpr Uint8 accents[4][3]={{235,86,91},{86,155,255},{60,209,152},{238,189,66}};
+      constexpr const char* teams[4]={"RED TEAM","BLUE TEAM","GREEN TEAM","GOLD TEAM"};
+      color(13,16,24); SDL_RenderClear(renderer);
+      color(235,65,75); rect(16,14,4,28);
+      color(246,248,253); label(28,14,"8PM  /  PARTY LOBBY");
+      color(149,160,180); label(28,29,"MARIO PARTY 7   |   4 TEAMS OF 2");
+      color(29,37,50); rect(440,14,184,28);
+      color(m_party.AllReady()?100:215,m_party.AllReady()?230:224,m_party.AllReady()?159:240);
+      label(450,19,std::to_string(m_party.ReadyCount())+"/8 READY   "+std::to_string(m_party.Count())+"/8 IN");
+      color(56,67,80); rect(450,32,164,3);
+      color(74,216,153); rect(450,32,164.f*m_party.ReadyCount()/8.f,3);
+      for(int team=0;team<4;++team) {
+        const float tx=16.f+(team%2)*310.f,ty=55.f+(team/2)*112.f;
+        const auto& rgb=accents[team];
+        color(27,33,45); rect(tx,ty,298,106);
+        color(rgb[0],rgb[1],rgb[2]); rect(tx,ty,298,3);
+        label(tx+8,ty+10,teams[team]);
+        color(148,159,180); label(tx+226,ty+10,"PORT "+std::to_string(team+1));
+        for(int side=0;side<2;++side) {
+          int seat=team*2+side;
+          float x=tx+7,y=ty+24.f+side*35;
+          color(38,47,62); rect(x,y,284,32);
+          if (selected==seat) { color(rgb[0],rgb[1],rgb[2]); border(x,y,284,32); }
+          color(rgb[0],rgb[1],rgb[2]); rect(x+4,y+4,24,24);
+          color(12,17,25); label(x+8,y+12,"P"+std::to_string(seat+1));
+          auto* pad=PartyDevice(m_party.id[seat]);
+          std::string name=pad && SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "Waiting for phone";
+          if(name.size()>21) name.resize(21);
+          color(231,237,247); label(x+35,y+5,name);
+          color(151,165,186); label(x+35,y+18,side?"RIGHT / C + R":"LEFT / STICK + L");
+          if(pad) {
+            const auto state=ReadGamepad(pad);
+            const bool pressed=std::any_of(state.buttons.begin(),state.buttons.end(),[](bool v){return v;});
+            float movement=std::max(std::abs(static_cast<int>(state.axes[0])),std::abs(static_cast<int>(state.axes[1])))/32768.f;
+            color(65,77,96); rect(x+213,y+22,61,3);
+            color(pressed?245:111,pressed?193:225,pressed?81:163);
+            rect(x+213,y+22,61.f*(pressed?1.f:movement),3);
+          }
+          color(m_party.ready[seat]?99:175,m_party.ready[seat]?231:185,m_party.ready[seat]?161:200);
+          label(x+215,y+6,m_party.ready[seat]?"READY":pad?"CONFIRM":"OPEN");
         }
       }
-      color(205,210,225);
-      label(14,236,std::to_string(m_party.Count())+"/8 assigned  |  "+std::to_string(m_party_devices.size())+" detected");
-      const auto button=[&](float x,float w,const char *name,bool enabled) {
-        if(enabled) color(89,48,55); else color(48,48,55);
-        rect(x,250,w,28); color(242,242,245); label(x+6,260,name);
+      color(162,174,192); label(16,280,notice.substr(0,75));
+      const auto button=[&](float x,float w,const char *name,bool enabled,bool primary=false) {
+        if (!enabled) color(32,37,45);
+        else if(primary) color(192,49,61);
+        else color(48,60,77);
+        rect(x,294,w,28); color(enabled?242:112,enabled?245:125,enabled?249:145);
+        label(x+5,304,name);
       };
-      button(14,104,"Auto (F2)",true); button(126,86,"Clear",true);
-      button(220,112,"Standard 4P",true); button(340,126,"Play (Enter)",m_party.Count()==8);
-      color(180,188,206); label(14,286,"Back/Select: hand off full pad. F9: restore split.");
-      label(14,301,"Choose 4-Team Battle or Deluxe Cruise in game.");
+      button(16,95,"AUTO  F2",true); button(119,95,"SHUFFLE F3",m_party.Count()==8);
+      button(222,68,"CLEAR",true); button(298,98,"READY ALL",m_party.Count()>0);
+      button(404,106,"STANDARD 4P",true); button(518,106,"START PARTY",m_party.AllReady(),true);
+      color(148,159,180); label(16,334,"Click seat + Cross/A to swap | Cross/A ready | Start/Enter play");
+      label(16,347,"Auto scene routing | Back/Select handoff | F9 split | Shift+F9 auto");
       SDL_RenderPresent(renderer);
       SDL_Delay(16);
     }
@@ -532,6 +654,8 @@ private:
   DisplayOutput m_display_output = DisplayOutput::Desktop;
   bool m_party_mode=false;
   party::Seats m_party;
+  party::Routing m_route;
+  int m_reclaim_seat=-1;
   std::map<SDL_JoystickID,SDL_Gamepad*> m_party_devices;
   std::string m_base_title;
 };

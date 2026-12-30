@@ -4,7 +4,7 @@
 
 The decompilation symbols for HuPadRead and HuPad input arrays expose the original four GameCube pad interfaces. Native eight-player minigames already interpret two independent stick/trigger sets on each port. Rather than expand guest memory layouts or patch all game states, the host maps eight independent SDL gamepad instance IDs to eight seats, then composes four pad samples. Each person's left stick is routed to their team's main stick (left seat) or C-stick (right seat); either mapped shoulder action becomes L (left) or R (right). Shared face/menu buttons are OR-combined. This preserves the guest ABI and existing assets.
 
-The lobby selects arbitrary pairings using stable instance IDs for the session. Swapping an assigned controller swaps the two occupants. The runtime retains the device handles across lobby/game transition. Full-pad ownership per team is explicit via Back/Select; F9 restores split. The original game remains responsible for characters, team/mode rules and gameplay. No guest code or decompilation source is embedded.
+The lobby selects arbitrary pairings using stable instance IDs for the session. Swapping an assigned controller swaps the two occupants. The runtime retains the device handles across lobby/game transition. The lobby has per-seat readiness and activity meters, shuffle, swaps, and a start gate. Full-pad ownership is scene-aware, with Back/Select handoff and F9 split overrides. The original game remains responsible for characters, team/mode rules and gameplay. No guest code or decompilation source is embedded.
 
 ## Portable distribution
 
@@ -22,8 +22,8 @@ The setup GUI uses the upstream disc extraction and static recompilation pipelin
 1. Use a supported personal disc dump; compile, launch, restart and relocate entire installation to another drive.
 2. Connect eight QR Controller virtual DS4 devices. Assign deliberately out of order; swap players and observe the intended teams. Test each seat's stick and action.
 3. Navigate main menus, character selection, team selection, all available eight-player modes and rules, each native eight-player minigame (including shared face-button actions), results, next round and pause.
-4. Verify standard four-player minigames using the manual ownership handoff. Test disconnect/reconnect, menu control with arbitrary pairing, saves after restart, and Playnite fullscreen launch.
-5. Record any minigame-specific mapping exceptions. Automatic minigame identification, automatic handoff, and upgrading ordinary four-player minigames to eight distinct players are subsequent work.
+4. Verify automatic full-pad ownership in ordinary four-player minigames, both partners navigating known menu overlays, and manual ownership handoff. Test disconnect/reconnect, menu control with arbitrary pairing, saves after restart, and Playnite fullscreen launch.
+5. Record any minigame-specific mapping exceptions. Refine overlay classification using real-game testing. Upgrading ordinary four-player minigames to eight distinct players remains subsequent work.
 
 No real-disc or eight-phone test has been completed for this alpha. Passing the host tests does not prove guest compatibility.
 
@@ -35,3 +35,12 @@ Host display mode resolution and physical refresh are distinct from the native g
 The renderer uses the pinned Dolphin texture replacement subsystem rather than converting pack assets. The native host passes the active game ID and portable user path to the renderer; after initialization, the GPU owner thread indexes local texture files. Opt-in caching and full texture hash sampling are enabled only with replacements enabled. Shader precompile does not load packs.
 
 Release gates check supported/fallback mode matching and portable config round trips, PNG/DDS decoding, and region-free hashed replacement lookup with generated synthetic textures. They do not certify physical display mode switching or the actual third-party pack.
+
+
+## Party lobby and input management (alpha.3)
+
+The host reads the active region's overlay table/current overlay with bounded, big-endian reads from guest MEM1. It recognizes the native eight-player minigame overlay names from the [public debug menu documentation](https://tcrf.net/Mario_Party_7/Debug_Menu). Three consecutive identical observations establish the scene; transient loading observations do not remove manual overrides. Standard numbered minigames use a full pad (left player first), known front-end menus arbitrate the main stick between partners, and uncertain names preserve split input. No guest memory is written. Explicit handoffs and forced split expire with a stable new scene.
+
+Controller identity is session-local, and an unassigned device cannot evict an occupied seat. Reconnecting explicitly fills a selected vacant slot. The lobby retains existing SDL handles across launch. The QR layout uses a PlayStation virtual gamepad with default SDL bindings and requires no change to per-game or driver profiles.
+
+Local synthetic tests cover the overlay table, invalid pointers, classification, debounce, ownership, readiness and swaps. Windows CI exercises real SDL virtual gamepads and verifies the HTML command contract. These tests are not substitutes for live game/phone acceptance.

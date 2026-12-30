@@ -315,6 +315,8 @@ def collect_release_files() -> list[tuple[Path, str]]:
         arc_name = f"Sys/GameSettings/{region}.ini"
         files = [(src, arc) for src, arc in files if arc != arc_name]
         files.append((REPO_ROOT / "config" / "GameSettings" / f"{region}.ini", arc_name))
+    controller = "80070001-Custom_Controller-8PM Mario Party 7.html"
+    files.append((REPO_ROOT / "controllers" / controller, "controllers/" + controller))
     return files
 
 
@@ -401,4 +403,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 

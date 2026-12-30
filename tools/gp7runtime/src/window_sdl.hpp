@@ -10,6 +10,7 @@
 #include "InputCommon/GCPadStatus.h"
 #include "controls_config.hpp"
 #include "display_output.hpp"
+#include "party_scene.hpp"
 
 namespace gp7 {
 
@@ -33,6 +34,8 @@ public:
   // Handles the window's events; false once the window was closed.
   // Call on the thread that opened it.
   virtual bool Pump() = 0;
+  virtual bool IsPartyMode() const { return false; }
+  virtual void ObservePartyScene(const party::Scene&) {}
   // The state of a GameCube controller on `port` (0-3), from the last Pump.
   virtual GCPadStatus Pad(int port) = 0;
   // The game's rumble motor for `port` (the pad on that port; none on the keyboard).

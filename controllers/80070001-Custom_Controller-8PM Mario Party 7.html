@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, shrink-to-fit=no, viewport-fit=cover">
+<title>80070001-Custom_Controller-8PM Mario Party 7</title>
+<link rel="stylesheet" href="/controller/common-controller.css">
+<link rel="stylesheet" href="/controller/FlexController.css">
+<style>
+#controller-container {background:#10131b!important;color:#f4f6fa;font-family:system-ui,sans-serif}
+#controller-container .section-bg {box-shadow:none!important}
+#controller-container #bg-left {background:radial-gradient(ellipse at 50% 45%,#242d3a,#121721 70%)!important;border-right:1px solid #343d4b}
+#controller-container #bg-center {background:linear-gradient(170deg,#1c202b,#131720)!important}
+#controller-container #bg-right {background:radial-gradient(ellipse at 55% 55%,#29252e,#141720 80%)!important;border-left:1px solid #343d4b}
+#controller-container .control-button {box-sizing:border-box;background:linear-gradient(150deg,#485263,#272e3d)!important;color:#f4f7ff!important;border:2px solid #647286!important;box-shadow:0 4px 0 #0c0e13,inset 0 1px 0 #fff2!important;font-weight:850!important;line-height:1.04;letter-spacing:.02em;white-space:normal!important;word-break:normal!important;text-shadow:0 1px 1px #0008}
+#controller-container .control-button.square {border-radius:12px}
+#controller-container .control-button[data-command="L2"] {background:linear-gradient(145deg,#ff646b,#bd283a 82%)!important;border-color:#ff9c9e!important;box-shadow:0 4px 0 #651623,0 7px 17px #db3c4630!important}
+#controller-container .control-button[data-command="A"] {background:linear-gradient(145deg,#4ecfa1,#127b5c)!important;border-color:#8ef5c9!important}
+#controller-container .control-button[data-command="B"] {background:linear-gradient(145deg,#ed6671,#a92c3c)!important;border-color:#ff99a0!important}
+#controller-container .control-button[data-command="X"] {background:linear-gradient(145deg,#6c9ef0,#3454a2)!important;border-color:#a1c0ff!important}
+#controller-container .control-button[data-command="Y"] {background:linear-gradient(145deg,#f7d169,#bd8521)!important;border-color:#ffe0a0!important;color:#222!important;text-shadow:none}
+#controller-container .control-button[data-command="Select"] {background:linear-gradient(150deg,#6d657c,#3f394e)!important;border-color:#a798ba!important}
+#controller-container .control-button.active {filter:brightness(1.25);box-shadow:0 1px 0 #10131b,inset 0 2px 8px #0006!important}
+#controller-container .control-button .button-label,#controller-container .control-button::before,#controller-container .control-button::after {display:none!important}
+#controller-container .joystick-container {box-sizing:border-box;background:radial-gradient(circle,#1a202a 0 48%,#58667b 49% 50%,#2a333f 51% 65%,#48556a 66% 68%,#171d26 69%)!important;border:2px solid #65738b;box-shadow:0 5px 0 #0a0c10,inset 0 2px 5px #0008!important}
+#controller-container .joystick-nub {box-sizing:border-box;background:radial-gradient(circle at 32% 28%,#f7f9fc,#c3c9d3 60%,#8590a0)!important;border:2px solid #e2e7ed;box-shadow:0 3px 7px #0009!important}
+#controller-container .joystick-container::after {position:absolute;left:0;right:0;bottom:5%;text-align:center;pointer-events:none;color:#e0e6f1;font-weight:800;font-size:clamp(9px,1.6vw,18px);letter-spacing:.06em;z-index:2}
+#controller-container #left-joystick-container::after {content:"MOVE"}
+#controller-container #right-joystick-container::after {content:"C-STICK"}
+#controller-container #right-joystick {background:radial-gradient(circle at 32% 28%,#ffe999,#e8ad3e 65%,#a68a33)!important;border-color:#ffe0a0!important}
+#controller-container #center-section-title {font-weight:900;letter-spacing:.02em;color:#ff676d!important;text-shadow:0 1px 2px #000;text-align:center}
+</style>
+</head>
+<body>
+<div id="controller-container" data-button-mapping="ps4" data-native-motion-passthrough="false" data-layout-instructions="Connect%20one%20phone%20per%20player.%20In%20the%208PM%20lobby%20press%20A%20to%20claim%20or%20confirm%20a%20seat.%20MOVE%20steers%20your%20half%3B%20ACTION%20sends%20L2%2C%20automatically%20routed%20to%20your%20assigned%20L%20or%20R%20in%20eight-player%20games.%20A/B/X/Y%2C%20Z%2C%20L/R%2C%20D-pad%20and%20C-stick%20are%20available%20for%20ordinary%20controls.%20HANDOFF%20%28Select%29%20toggles%20full-pad%20ownership%20for%20this%20scene%3B%20press%20again%20for%20Auto.%20START%20begins%20when%20everyone%20is%20ready.">
+<div id="left-section" class="controller-section" data-aspect-ratio="0.80">
+<div id="left-joystick-container" class="joystick-container" data-pos="-0.06, 0.38" data-size="0.65" data-joystick="left"><div class="joystick-nub" id="left-joystick" style="width:50%;height:50%;"></div></div>
+<div class="control-dpad" data-pos="0.37, -0.70" data-size="0.37"></div>
+<div class="control-button controller square" data-pos="-0.58, -0.76" data-size="0.32,0.22" data-command="R2" data-user-label="R" data-font-ratio="0.38" style="--show-command-label:none;--show-secondary-label:none;white-space:normal;overflow-wrap:normal;">R</div>
+</div>
+<div id="center-section" class="controller-section" data-min-width="0.20" data-max-width="0.31">
+<div class="control-button controller square" data-pos="-0.43,0.78" data-size="0.37,0.22" data-command="Start" data-user-label="START" data-font-ratio="0.23" style="--show-command-label:none;--show-secondary-label:none;white-space:normal;overflow-wrap:normal;">START</div>
+<div class="control-button controller square" data-pos="0.40,0.78" data-size="0.40,0.22" data-command="Select" data-user-label="HANDOFF" data-font-ratio="0.19" style="--show-command-label:none;--show-secondary-label:none;white-space:normal;overflow-wrap:normal;">HANDOFF</div>
+<div id="right-joystick-container" class="joystick-container" data-pos="0, 0.02" data-size="0.46" data-joystick="right"><div class="joystick-nub" id="right-joystick" style="width:50%;height:50%;"></div></div>
+<div class="control-button controller square" data-pos="0,-0.74" data-size="0.52,0.22" data-command="R1" data-user-label="Z" data-font-ratio="0.35" style="--show-command-label:none;--show-secondary-label:none;white-space:normal;overflow-wrap:normal;">Z</div>
+<div id="center-section-title" class="positioned-text" data-pos="0,0.09" data-anchor="0,-1" data-font-size="9" style="color:#ff676d;text-align:center;position:absolute;">8PM MARIO PARTY 7</div>
+</div>
+<div id="right-section" class="controller-section" data-aspect-ratio="0.80">
+<div class="control-button controller square" data-pos="0,0.84" data-size="0.85,0.25" data-command="L2" data-user-label="ACTION / L" data-font-ratio="0.31" style="--show-command-label:none;--show-secondary-label:none;white-space:normal;overflow-wrap:normal;">ACTION / L</div>
+<div class="control-button controller " data-pos="0.04,0.23" data-size="0.32" data-command="Y" data-user-label="Y" data-font-ratio="0.42" style="--show-command-label:none;--show-secondary-label:none;white-space:normal;overflow-wrap:normal;">Y</div>
+<div class="control-button controller " data-pos="-0.50,-0.22" data-size="0.34" data-command="X" data-user-label="X" data-font-ratio="0.42" style="--show-command-label:none;--show-secondary-label:none;white-space:normal;overflow-wrap:normal;">X</div>
+<div class="control-button controller " data-pos="0.57,-0.22" data-size="0.34" data-command="B" data-user-label="B" data-font-ratio="0.42" style="--show-command-label:none;--show-secondary-label:none;white-space:normal;overflow-wrap:normal;">B</div>
+<div class="control-button controller " data-pos="0.04,-0.75" data-size="0.39" data-command="A" data-user-label="A" data-font-ratio="0.45" style="--show-command-label:none;--show-secondary-label:none;white-space:normal;overflow-wrap:normal;">A</div>
+</div>
+</div>
+<script src="/controller/FlexController.js"></script>
+<script>if (typeof window.initFlexController === 'function') { initFlexController(); }</script>
+</body>
+</html>

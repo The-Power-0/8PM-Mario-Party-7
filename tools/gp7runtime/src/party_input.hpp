@@ -16,6 +16,7 @@ enum class Owner { Split, Left, Right };
 struct Seats {
   std::array<Device, kSeats> id{};
   std::array<Owner, kTeams> owner{};
+  std::array<bool, kSeats> ready{};
   int Find(Device device) const {
     if (!device) return -1;
     const auto it = std::find(id.begin(), id.end(), device);
@@ -26,14 +27,21 @@ struct Seats {
     const int previous = Find(device);
     if (previous == seat) return true;
     // Moving an assigned player swaps seats, so nobody is accidentally dropped.
-    if (previous >= 0) std::swap(id[previous], id[seat]);
-    else id[seat] = device;
+    if (previous >= 0) {
+      std::swap(id[previous], id[seat]);
+      ready[previous] = false;
+    } else {
+      if (id[seat]) return false; // do not evict an assigned phone
+      id[seat] = device;
+    }
+    ready[seat] = false;
     return true;
   }
   void Remove(Device device) {
     const int seat = Find(device);
     if (seat >= 0) {
       id[seat] = 0;
+      ready[seat] = false;
       if (owner[seat / 2] == (seat % 2 ? Owner::Right : Owner::Left))
         owner[seat / 2] = Owner::Split;
     }
@@ -43,7 +51,26 @@ struct Seats {
     const auto it = std::find(id.begin(), id.end(), Device{});
     return it == id.end() ? -1 : static_cast<int>(it - id.begin());
   }
-  void Clear() { id.fill(0); owner.fill(Owner::Split); }
+  int ReadyCount() const {
+    int count=0; for (int i=0;i<kSeats;++i) if (id[i] && ready[i]) ++count;
+    return count;
+  }
+  bool AllReady() const { return Count()==kSeats && ReadyCount()==kSeats; }
+  void ReadyAll() { for (int i=0;i<kSeats;++i) ready[i]=id[i]!=0; }
+  template<class Random> bool Shuffle(Random& random) {
+    if (Count()!=kSeats) return false;
+    std::shuffle(id.begin(),id.end(),random);
+    ready.fill(false);
+    return true;
+  }
+  int NextEmpty(int previous) const {
+    for (int i=1;i<=kSeats;++i) {
+      const int seat=(previous+i)%kSeats;
+      if (!id[seat]) return seat;
+    }
+    return -1;
+  }
+  void Clear() { id.fill(0); owner.fill(Owner::Split); ready.fill(false); }
   void ToggleOwner(int seat) {
     if (seat < 0 || seat >= kSeats || !id[seat]) return;
     const Owner wanted = seat % 2 ? Owner::Right : Owner::Left;

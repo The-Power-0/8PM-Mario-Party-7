@@ -8,11 +8,26 @@ An experimental portable Windows recompilation frontend and local eight-controll
 
 1. Download and extract the Windows x64 ZIP from [Releases](https://github.com/The-Power-0/8PM-Mario-Party-7/releases).
 2. Open **8PM-Mario-Party-7.exe**, select your own supported disc image (USA Rev 1, Europe Rev 0, or Japan Rev 0; check the upstream compatibility notes), and choose a writable installation folder. Click Setup. The compiler and dependencies are included.
-3. Connect eight QR Controller phones as distinct virtual gamepads before pressing Play.
-4. In the team lobby, select a seat and press Cross/A on that player's device. Click any occupied seat and press another assigned player's Cross/A to swap them. Press F2 to fill vacant seats in SDL detection order. Click Play once eight are assigned.
-5. Select a native eight-player mode in the game. Team 1–4 are GameCube ports; each has a left and right human.
+3. Install the bundled QR layout as described below. Connect eight distinct virtual gamepads and press Play.
+4. The party lobby shows four color-coded teams with eight individual seats and live input activity. Players press A to claim and confirm their seat. Click a seat first to place a particular player there; pressing an assigned player's A swaps that player with the selected occupant. The swapped occupant must reconfirm. F2 fills available seats in controller order; F3 shuffles teams. A confirms/removes readiness. READY ALL (F4) is a host override for testing.
+5. Click **Start Party** or press Start/Enter once all eight are ready. In the game select a native eight-player mode; each team represents one GameCube controller port. For four full independent controllers, use **Standard 4P** instead.
 
-For regular four-player games, click Standard 4P before starting. During an eight-seat session, Back/Select takes full control of that team's GameCube pad for menus or ordinary four-player minigames; a second press restores split input. F9 resets all teams to split input. This is an explicit handoff, not automatic minigame detection.
+## QR Controller
+
+The [8PM Mario Party 7 layout](controllers/80070001-Custom_Controller-8PM%20Mario%20Party%207.html) is included in the release's `controllers/` folder. In QR Controller, open Select Controller Type → Open save folder, copy the HTML file there, refresh/restart QR Controller and select the 8PM profile. Connect eight phones as distinct virtual gamepads (PlayStation mapping); the same layout is used for all eight. Keep the recomp's default SDL gamepad bindings.
+
+| Phone control | Eight-player mode | Standard minigame |
+|---|---|---|
+| Large movement stick | Your own main or C-stick | Main stick |
+| ACTION / L | Your own L or R action | L |
+| R | Your own L or R action | R |
+| Center stick | Reserved for full-pad control | C-stick |
+| A/B/X/Y, Z, D-pad, Start | Shared per team | Original full-pad controls |
+| HANDOFF | Take full control of your team | Pass full control to your seat |
+
+Automatic routing reads the active regional game overlay, waits for a stable observation, and switches mode without changing the game clock. Native eight-player minigames use split input; known ordinary minigames use a single full pad per team (left seat by default, right when left is missing). Known front-end menus accept movement from either partner. Board, instruction, and unknown overlays conservatively retain split. Back/Select (HANDOFF) manually grants your seat full control until the next stable scene; press again to restore automatic routing. F9 temporarily forces split; Shift+F9 restores automatic routing immediately.
+
+Disconnected seats go neutral without moving other players. If one seat is vacant, A on a new controller reclaims it. For multiple vacant seats, F2 cycles the target (shown in the window title and log); press A on the intended replacement. Windowed mode makes the recovery status visible.
 
 ## Portable installation
 
@@ -38,7 +53,7 @@ All settings and user-installed packs stay inside the portable installation. For
 - Eight distinct physical/virtual SDL controllers with arbitrary host-side pairings and swap logic.
 - Independent main/C-stick and L/R action inputs in native eight-player minigames.
 - Shared A/B/X/Y/Z/Start/D-pad within each pair, as in the original four-port controller interface.
-- Single vacant seat recovery via confirm on a replacement device. Restart the lobby if multiple seats disconnect.
+- Explicit readiness, team shuffle and single/multiple vacant-seat recovery without reordering surviving players.
 - No new eight-player conversions of standard four-player minigames; those are backlogged.
 - 8PM mode is local-only; mic and network multiplayer are not supported in this mode.
 - Full original-game behavior, QR Controller interoperability, and portability after actual local recompilation need real-disc validation. This is a pre-release, not a claim of all-minigame compatibility.

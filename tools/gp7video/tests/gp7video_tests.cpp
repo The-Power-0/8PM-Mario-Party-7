@@ -23,6 +23,7 @@
 #include "Common/MsgHandler.h"
 #include "VideoCommon/HiresTextures.h"
 #include "VideoCommon/TextureDecoder.h"
+#include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/Assets/CustomTextureData.h"
 
 #include "gp7video/video_core.hpp"
@@ -441,7 +442,12 @@ int TestHdTexturePack(const std::filesystem::path& base)
   CHECK(VideoCommon::LoadPNGTexture(&png_level, png_file.string()));
   CHECK_EQ(png_level.width, 16u);
   CHECK_EQ(png_level.height, 16u);
+  // The Null backend does not advertise S3TC. Exercise the compressed parser
+  // as a CPU-only unit test; do not change the runtime's actual GPU detection.
+  const bool original_s3tc = g_backend_info.bSupportsST3CTextures;
+  g_backend_info.bSupportsST3CTextures = true;
   CHECK(VideoCommon::LoadDDSTexture(&dds_level, dds_file.string(), 0));
+  g_backend_info.bSupportsST3CTextures = original_s3tc;
   CHECK_EQ(dds_level.width, 16u);
   CHECK_EQ(dds_level.height, 16u);
   gp7video::Shutdown();

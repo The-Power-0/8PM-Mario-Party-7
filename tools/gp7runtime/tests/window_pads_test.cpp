@@ -190,6 +190,20 @@ int main(int argc, char **) {
     Stick(phones[i],SDL_GAMEPAD_AXIS_LEFTX,0);
     PumpAll(*window);
   }
+  // Test that the runtime, not merely the pure routing model, applies transitions.
+  for (int i=0;i<3;++i) window->ObservePartyScene({1,gp7::party::SceneMode::Standard,"m701dll"});
+  Stick(phones[1],SDL_GAMEPAD_AXIS_LEFTX,32767);
+  PumpAll(*window);
+  CHECK(window->Pad(0).stickX==128 && window->Pad(0).substickX==128);
+  Stick(phones[0],SDL_GAMEPAD_AXIS_LEFTX,32767);
+  PumpAll(*window);
+  CHECK(window->Pad(0).stickX==255 && window->Pad(0).substickX==128);
+  Stick(phones[0],SDL_GAMEPAD_AXIS_LEFTX,0);
+  PumpAll(*window);
+  for (int i=0;i<3;++i) window->ObservePartyScene({2,gp7::party::SceneMode::Menu,"bootdll"});
+  CHECK(window->Pad(0).stickX==255 && window->Pad(0).substickX==255);
+  for (int i=0;i<3;++i) window->ObservePartyScene({3,gp7::party::SceneMode::Split,"m707dll"});
+  CHECK(window->Pad(0).stickX==128 && window->Pad(0).substickX==255);
   Press(phones[1],SDL_GAMEPAD_BUTTON_BACK,true);
   Stick(phones[1],SDL_GAMEPAD_AXIS_LEFTX,32767);
   PumpAll(*window);

@@ -16,6 +16,7 @@
 #include <sstream>
 
 #include "mp7_hle.hpp"
+#include "mp7_region.hpp"
 
 namespace gp7 {
 namespace {
@@ -311,6 +312,11 @@ void NativeHost::OnField(void *context, u64 field) {
       std::chrono::steady_clock::now() - self->m_last_sram_write >= std::chrono::seconds(1)) {
     self->FlushSram();
   }
+  if (self->m_window && self->m_window->IsPartyMode()) {
+    const auto& a=mp7::ActiveRegion().start_at;
+    self->m_window->ObservePartyScene(party::ReadScene(self->m_core.Ram(),
+        self->m_core.RamSize(), {a.overlay_table,a.current_overlay}));
+  }
   if (self->m_window && !self->m_window->Pump()) {
     std::fprintf(stderr, "[native] the window was closed\n");
     HostLog::Get().SetExitReason("window closed");
@@ -522,3 +528,4 @@ void Install(NativeHost &host, mp7::hle::Options options) {
 }
 
 } // namespace gp7
+

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Alpha version (e.g. 0.1.0-alpha.2)'
+        description: 'Alpha version (e.g. 0.1.0-alpha.3)'
         required: true
-        default: '0.1.0-alpha.2'
+        default: '0.1.0-alpha.3'
 
 permissions:
   contents: write
@@ -128,6 +128,9 @@ jobs:
           if (!$test) { throw "gp7video_tests.exe missing" }
           & $test.FullName --hd-texture-test $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { throw "HD texture test failed: $LASTEXITCODE" }
+
+      - name: Validate bundled QR Controller layout
+        run: python tests/test_party_controller.py
 
       - name: Package & audit clean RecompLauncher release archive
         run: python tools/package_release.py --version "${{ steps.ver.outputs.version }}" --zig build/zig/unpacked
