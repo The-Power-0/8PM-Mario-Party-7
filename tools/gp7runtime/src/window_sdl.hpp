@@ -36,6 +36,7 @@ public:
   virtual bool Pump() = 0;
   virtual bool IsPartyMode() const { return false; }
   virtual void ObservePartyScene(const party::Scene&) {}
+  virtual void ObservePartyRoster(const std::optional<party::Roster>&) {}
   // The state of a GameCube controller on `port` (0-3), from the last Pump.
   virtual GCPadStatus Pad(int port) = 0;
   // The game's rumble motor for `port` (the pad on that port; none on the keyboard).

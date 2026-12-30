@@ -25,11 +25,17 @@ The [8PM Mario Party 7 layout](controllers/80070001-Custom_Controller-8PM%20Mari
 | A/B/X/Y, Z, D-pad, Start | Shared per team | Original full-pad controls |
 | HANDOFF | Take full control of your team | Pass full control to your seat |
 
-Automatic routing reads the active regional game overlay, waits for a stable observation, and switches mode without changing the game clock. Native eight-player minigames use split input; known ordinary minigames use a single full pad per team (left seat by default, right when left is missing). Known front-end menus accept movement from either partner. Board, instruction, and unknown overlays conservatively retain split. Back/Select (HANDOFF) manually grants your seat full control until the next stable scene; press again to restore automatic routing. F9 temporarily forces split; Shift+F9 restores automatic routing immediately.
+Automatic routing reads the active regional game overlay, waits for a stable observation, and switches mode without changing the game clock. Native eight-player minigames use split input; known ordinary minigames use a single full pad per team (selected teammate when the guest roster matches the original board pairs; otherwise left by default, or right when left is missing). Known front-end menus accept movement from either partner. Board, instruction, and unknown overlays conservatively retain split. Back/Select (HANDOFF) manually grants your seat full control until the next stable scene; press again to restore automatic routing. F9 temporarily forces split; Shift+F9 restores automatic routing immediately.
 
 Disconnected seats go neutral without moving other players. If one seat is vacant, A on a new controller reclaims it. For multiple vacant seats, F2 cycles the target (shown in the window title and log); press A on the intended replacement. Windowed mode makes the recovery status visible.
 
 ## Portable installation
+
+### Updating an existing installation
+
+Close the game, extract the new release to a temporary folder, and run its setup executable. Select the **existing** installation folder, leave the disc image blank, and click **Update / Repair**. The setup compares files, skips unchanged program files, preserves the local `user/` folder, and reuses compatible compiled modules and shader caches. If a future compiler, patch or ABI change requires rebuilding, setup will rebuild only the affected code. An interrupted setup can be repaired if the extracted disc is intact. Keep a backup of the installation before updating.
+
+Virtual and physical gamepad input is enabled while the game window is unfocused by default; keyboard input still requires focus. To opt out, set `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=0` before launching. In standard minigames the title shows **GUEST SELECTION** when the detected participant roster matches the stored board pairs; **DEFAULT / HANDOFF** means the game-aware mapping could not be established. HANDOFF remains available to each teammate. This is experimental: verify actual participant selection in a live board game.
 
 Keep the entire folder together. The setup program, native host, runtime libraries, compiler, and local `user/` directory are relative to that folder. Locally generated game files, compiled modules, settings and saves stay in `user/`. Copy or move the complete directory after closing the game; do not distribute the compiled game folder. A desktop shortcut, if opted into, needs recreating after moving. For Playnite, use the copied **8PM-Mario-Party-7.exe** with argument `--play` to go directly to the team lobby and launch fullscreen.
 

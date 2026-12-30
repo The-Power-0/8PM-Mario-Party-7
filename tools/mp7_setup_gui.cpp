@@ -29,6 +29,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 
+#include "mp7_update_policy.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cwctype>
@@ -271,8 +272,7 @@ bool IsInside(const fs::path& inner, const fs::path& outer)
 bool IsSetUp(const fs::path& install)
 {
   std::error_code ec;
-  return fs::is_regular_file(install / L"user" / L"Game" / L"sys" / L"main.dol", ec) &&
-         fs::is_regular_file(install / L"user" / L"Game" / L"sys" / L"boot.bin", ec) &&
+  return mp7::update::HasExtractedGame(install / L"user") &&
          fs::is_regular_file(install / L"user" / L"setup.ok", ec) &&
          fs::is_regular_file(install / L"user" / L"StaticRecompModules" / L"module.ok", ec);
 }
@@ -372,33 +372,14 @@ std::wstring PickPath(bool folder, const std::wstring& start)
 bool CopyProgramFiles(const fs::path& from, const fs::path& to, std::wstring* error)
 {
   std::error_code ec;
-  fs::create_directories(to, ec);
-  if (ec)
-  {
-    *error = L"Could not create the install folder: " + Widen(ec.message());
+  mp7::update::CopyReport report;
+  if (!mp7::update::CopyRelease(from, to, report, ec)) {
+    *error = L"Could not update program files: " + Widen(ec.message()) +
+             L". Close the game and try again.";
     return false;
   }
-  for (const auto& entry : fs::directory_iterator(from, ec))
-  {
-    const std::wstring name = entry.path().filename().wstring();
-    if (CompareStringOrdinal(name.c_str(), -1, L"user", -1, TRUE) == CSTR_EQUAL ||
-        CompareStringOrdinal(name.c_str(), -1, L"Play.bat", -1, TRUE) == CSTR_EQUAL ||
-        CompareStringOrdinal(name.c_str(), -1, L"default-game.txt", -1, TRUE) == CSTR_EQUAL)
-      continue;
-    PostString(WM_APP_LOG, 0, L"Copying " + name);
-    fs::copy(entry.path(), to / entry.path().filename(),
-             fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-    if (ec)
-    {
-      *error = L"Could not copy " + name + L": " + Widen(ec.message());
-      return false;
-    }
-  }
-  if (ec)
-  {
-    *error = L"Could not read the program folder: " + Widen(ec.message());
-    return false;
-  }
+  PostString(WM_APP_LOG, 0, L"Program files: " + std::to_wstring(report.copied) +
+      L" copied, " + std::to_wstring(report.reused) + L" unchanged. User data preserved.");
   return true;
 }
 
@@ -638,7 +619,7 @@ void RefreshState()
   EnableWindow(g_ui.setup, !busy);
   EnableWindow(g_ui.play, !busy && set_up);
   EnableWindow(g_ui.open_folder, !busy && !install_text.empty());
-  SetWindowTextW(g_ui.setup, set_up ? L"Set up again" : L"Set up");
+  SetWindowTextW(g_ui.setup, mp7::update::HasExtractedGame(CurrentInstall() / L"user") ? L"Update / Repair" : L"Set up");
 }
 
 void StartSetup()
@@ -654,7 +635,7 @@ void StartSetup()
   }
   const fs::path install = CurrentInstall();
   std::error_code ec;
-  if (disc.empty() && !IsSetUp(install))
+  if (disc.empty() && !mp7::update::HasExtractedGame(install / L"user"))
   {
     MessageBoxW(g_ui.window,
                 L"Choose your Mario Party 7 disc image first (.iso or .rvz).", kTitle,
@@ -693,8 +674,8 @@ void StartSetup()
   AppendLog(disc.empty() ? L"No disc image chosen: refreshing the existing setup in " +
                                install.wstring()
                          : L"Setting up from " + disc + L" into " + install.wstring());
-  AppendLog(L"The first setup downloads a compiler and builds the game. This can take several "
-            L"minutes.");
+  AppendLog(disc.empty() ? L"Compatible compiled modules are reused; only stale code is rebuilt." :
+      L"The first setup builds the game. This can take several minutes.");
 
   g_cancel = false;
   g_running = true;
@@ -805,7 +786,7 @@ void CreateControls()
       SS_LEFT, 0);
 
   g_ui.disc_label = MakeControl(
-      L"STATIC", L"1. Your Mario Party 7 disc image (.iso, .rvz, .gcm, .gcz, .wia)",
+      L"STATIC", L"1. Mario Party 7 disc image (not needed for updates)",
       SS_LEFT, 0);
   g_ui.disc_edit = MakeControl(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, IDC_DISC_EDIT,
                                WS_EX_CLIENTEDGE);
@@ -837,7 +818,7 @@ void CreateControls()
   SendMessageW(g_ui.log, EM_SETLIMITTEXT, 0, 0);
 
   const bool set_up = IsSetUp(g_exe_dir);
-  SetStatus(set_up ? L"Already set up. Press Play, or choose a disc and press Set up again."
+  SetStatus(set_up ? L"Already set up. Press Play or Update / Repair (disc not required)."
                    : L"Not set up yet.");
   RefreshState();
 }

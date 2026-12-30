@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "party_input.hpp"
 #include "party_scene.hpp"
+#include "../../mp7_update_policy.hpp"
+#include <chrono>
 #include <random>
 #include <vector>
 #include <cstring>
@@ -123,6 +125,75 @@ int main() {
   CHECK(ComposeMenu(lp,rp,L,R).stickX==220);
   lp.stickX=10;
   CHECK(ComposeMenu(lp,rp,L,R).stickX==10 && ComposeMenu(lp,rp,L,R).substickX==220);
+  // Synthetic guest memory: eight unique characters, two per physical port.
+  Roster board{};
+  for(int i=0;i<8;++i) board[i]={i,i%4,0,i%4,0};
+  const auto pairs=BoardPairs(board);
+  CHECK(pairs && (*pairs)[2][0]==2 && (*pairs)[2][1]==6);
+  constexpr auto roster_addr=0x80001000u;
+  for(int i=0;i<8;++i) {
+    const int values[]={board[i].character,board[i].port,board[i].difficulty,board[i].group,board[i].type};
+    for(int j=0;j<5;++j) {
+      ram[0x1000+i*10+j*2]=static_cast<std::uint8_t>(values[j]>>8);
+      ram[0x1001+i*10+j*2]=static_cast<std::uint8_t>(values[j]);
+    }
+  }
+  CHECK(ReadRoster(ram.data(),ram.size(),roster_addr)==board);
+  CHECK(!ReadRoster(ram.data(),0x1030,roster_addr));
+  auto bad=board; bad[7].character=0; CHECK(!BoardPairs(bad));
+  Routing match;
+  const Scene board_scene{40,SceneMode::Split,"w01dll"};
+  CHECK(!match.Observe(board_scene) && !match.Observe(board_scene) && match.Observe(board_scene));
+  CHECK(!match.ObserveRoster(board) && !match.ObserveRoster(board) && match.ObserveRoster(board));
+  CHECK(match.board_pairs==pairs);
+  CHECK(!match.Observe(standard) && !match.Observe(standard) && match.Observe(standard));
+  Roster active=board;
+  active[0]=board[5]; active[1]=board[6]; active[2]=board[0]; active[3]=board[7];
+  CHECK(!match.ObserveRoster(active) && !match.ObserveRoster(active) && match.ObserveRoster(active));
+  CHECK(match.Effective(0,true,true)==Owner::Left);
+  for(int t=1;t<4;++t) CHECK(match.Effective(t,true,true)==Owner::Right);
+  CHECK(match.Effective(1,true,false)==Owner::Left);
+  match.Toggle(2); CHECK(match.Effective(1,true,true)==Owner::Left);
+  match.Toggle(2); CHECK(match.Effective(1,true,true)==Owner::Right);
+  CHECK(!match.Observe(split) && !match.Observe(split) && match.Observe(split));
+  CHECK(match.Effective(1,true,true)==Owner::Split);
+  CHECK(!match.Observe(standard) && !match.Observe(standard) && match.Observe(standard));
+  active[0]=active[1];
+  CHECK(!ResolveParticipants(*pairs,active));
+  CHECK(!match.ObserveRoster(active) && !match.ObserveRoster(active) && !match.ObserveRoster(active));
+  CHECK(match.Effective(1,true,true)==Owner::Left);
+  // Setup updates must neither overwrite local data nor rewrite equal binaries.
+  namespace fs=std::filesystem;
+  namespace update=mp7::update;
+  const auto root=fs::temp_directory_path()/("mp7-update-test-"+std::to_string(
+      std::chrono::steady_clock::now().time_since_epoch().count()));
+  const auto from=root/"release", to=root/"installed", user=to/"user";
+  fs::create_directories(from/"user"); fs::create_directories(user/"Game"/"sys");
+  fs::create_directories(from/"sdk"); fs::create_directories(to/"sdk");
+  auto put=[](const fs::path& name,const char* value){std::ofstream(name,std::ios::binary)<<value;};
+  put(from/"user"/"save","bad"); put(user/"save","keep");
+  put(from/"Play.bat","new"); put(to/"Play.bat","old");
+  put(from/"sdk"/"same","same"); put(to/"sdk"/"same","same");
+  put(from/"sdk"/"changed","new"); put(to/"sdk"/"changed","old");
+  put(from/"new.exe","new");
+  const auto unchanged_time=fs::last_write_time(to/"sdk"/"same");
+  update::CopyReport report; std::error_code ec;
+  CHECK(update::CopyRelease(from,to,report,ec) && !ec);
+  CHECK(report.copied==2 && report.reused==1);
+  CHECK(fs::last_write_time(to/"sdk"/"same")==unchanged_time);
+  CHECK(update::SameFile(from/"sdk"/"changed",to/"sdk"/"changed"));
+  CHECK(!update::SameFile(from/"user"/"save",user/"save"));
+  CHECK(!update::SameFile(from/"Play.bat",to/"Play.bat"));
+  CHECK(!update::HasExtractedGame(user));
+  put(user/"Game"/"sys"/"boot.bin","boot"); put(user/"Game"/"sys"/"main.dol","dol");
+  CHECK(update::HasExtractedGame(user));
+  const auto cache=user/"Cache"/"Shaders";
+  fs::create_directories(cache); put(cache/"gp7-shaders.txt","stamp");
+  CHECK(!update::HasShaderCache(user)); put(cache/"pipeline.cache","cache");
+  CHECK(update::HasShaderCache(user));
+  CHECK(update::ReuseShaders("a","a",true) && !update::ReuseShaders("a","b",true));
+  CHECK(!update::ReuseShaders("","",true) && !update::ReuseShaders("a","a",false));
+  fs::remove_all(root);
   seats.Clear(); CHECK(seats.Count()==0 && seats.owner[1]==Owner::Split);
   std::puts("PASS: eight seats, ready states, shuffle, isolation, scene detection, automatic routing and recovery");
 }

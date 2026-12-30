@@ -1,13 +1,11 @@
-## 8PM Mario Party 7 — 0.1.0-alpha.3: Party Lobby and Smart Input
+## 8PM Mario Party 7 — 0.1.0-alpha.4: Smart Handoff & Portable Updates
 
-- Four color-coded teams, eight seats, live input activity and individual ready confirmation.
-- Claim, swap, auto-assign and shuffle; start gate requires eight ready players.
-- Region-aware runtime overlay observation: automatic split routing for native eight-player minigames, full-pad control for ordinary minigames, shared main-stick navigation in recognized menu overlays.
-- Manual Back/Select handoff, F9 split override, Shift+F9 auto and explicit replacement of disconnected phones without moving the other players.
-- Original 8PM-themed QR Controller HTML layout is bundled in `controllers/`.
-- Retains 4K/120 Hz display output, HD texture pack support, portable setup and Playnite launch option.
-- Synthetic DDS test now accounts for Null backend capability reporting; GPU support is not forced in the runtime.
+- Experimental game-aware teammate selection for ordinary minigames: remembers eight board characters and resolves the four active characters by port. Falls back to the left seat (or available partner) when the roster cannot be matched; manual HANDOFF and split override remain available.
+- Background SDL gamepad input is enabled by default, including QR Controller virtual pads; keyboard still requires focus.
+- **Update / Repair** in the existing setup executable: choose the existing folder, leave the disc blank, and preserve local data. Unchanged release files are reused; compatible compiled modules and shader caches are retained. Changed recompilation inputs trigger the existing rebuild checks.
+- Added synthetic coverage for roster bounds, participant ownership, handoff, disconnect, scene transitions, and incremental copy/cache rules.
+- Retains the eight-seat lobby, QR layout, 4K/120 Hz output option and local HD texture support.
 
-**Experimental:** Local host-only tests and Windows CI do not establish real-disc gameplay, every overlay transition, support for the actual HD pack, real 4K120 output, or real-phone compatibility. Shared buttons remain shared per pair in native eight-player mode. Ordinary four-player minigames have not been converted to eight players.
+**Experimental:** Actual per-minigame guest roster semantics and background input with real QR Controller phones must still be verified with an owned disc. Standard four-player minigames have not been converted to eight-player games. All game data and textures remain local.
 
-Extract the complete Windows x64 archive; run **8PM-Mario-Party-7.exe** and supply your own supported disc. Install the QR layout using the README instructions. No game files or third-party textures are included.
+Extract the complete Windows x64 archive. For an existing installation, use **Update / Repair** as described above (back up first). For a fresh installation, select your own supported disc.

@@ -8,6 +8,7 @@
 #include "mp7_generator_hash.h"  // written by tools/generator_hash.cmake
 #include "mp7_overlays.hpp"
 #include "mp7_region.hpp"
+#include "mp7_update_policy.hpp"
 
 #include "DiscIO/DiscExtractor.h"
 #include "DiscIO/Filesystem.h"
@@ -1796,8 +1797,11 @@ bool BuildMainModule(const fs::path& exe_dir, const fs::path& data_dir, const fs
   const fs::path dest_dir = data_dir / "StaticRecompModules";
   const fs::path dest_mod = dest_dir / mod_name;
   const fs::path stamp_file = dest_dir / RegionFile("_recomp.version");
-  if (fs::is_regular_file(dest_mod, ec) && ReadStamp(stamp_file) == stamp)
+  if (fs::is_regular_file(dest_mod, ec) && ReadStamp(stamp_file) == stamp) {
+    SetupLog("Reusing compiled main program");
+    EmitProgress(1.0, "Reusing compiled main program");
     return true;
+  }
 
   const fs::path log_file = data_dir / "Logs" / "static_recomp_build.log";
   std::ofstream(log_file, std::ios::trunc);
@@ -2257,6 +2261,8 @@ bool BuildOverlays(const fs::path& exe_dir, const fs::path& data_dir, const fs::
       // Clean up any leftover old monolithic overlay library from an earlier version.
       fs::remove(dest_dir / (RegionFile("_overlays") + LibraryExtension()), ec);
       fs::remove(dest_dir / RegionFile("_overlays.version"), ec);
+      SetupLog("Reusing compiled overlay index and menu packs");
+      EmitProgress(1.0, "Reusing compiled overlays");
       return true;
     }
 
@@ -2645,7 +2651,13 @@ int FinishSetup(const fs::path& exe_dir, const fs::path& data_dir, const fs::pat
   if (native_main && native_overlays)
   {
     SetProgressStage(0.99, 1.0);
-    PrecompileShaders(exe_dir, data_dir);
+    if (mp7::update::ReuseShaders(old_module_stamp, module_text,
+                                  mp7::update::HasShaderCache(data_dir))) {
+      SetupLog("Reusing shader cache; runtime checks renderer compatibility on launch");
+      EmitProgress(1.0, "Reusing shader cache");
+    } else {
+      PrecompileShaders(exe_dir, data_dir);
+    }
   }
   SetProgressStage(0.0, 1.0);
   EmitProgress(1.0, message);
@@ -3451,3 +3463,4 @@ int main(int argc, char** argv)
     SetupLog("setup ended with exit code " + std::to_string(code));
   return code;
 }
+

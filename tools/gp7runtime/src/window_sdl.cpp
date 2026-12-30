@@ -43,6 +43,9 @@ public:
     m_base_title = title;
     m_party_mode = party_mode;
     m_display_output = display_output;
+    // QR phones (including browser tabs) must keep working when another
+    // application has focus. Do not override an explicit environment preference.
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1",SDL_HINT_DEFAULT);
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
       std::fprintf(stderr, "[window] SDL: %s\n", SDL_GetError());
       return false;
@@ -114,6 +117,26 @@ public:
     std::printf("[8pm] scene %s (%d): auto %s\n",
                 scene.name.empty() ? "unknown" : scene.name.c_str(),
                 scene.overlay, party::SceneModeName(scene.mode));
+    UpdatePartyTitle();
+  }
+
+  void ObservePartyRoster(const std::optional<party::Roster>& rows) override {
+    if (!m_party_mode) return;
+    const bool changed=m_route.ObserveRoster(rows);
+    if (rows && m_route.roster_fields==3 && m_route.current.mode==party::SceneMode::Standard) {
+      std::printf("[8pm] standard roster (character:port):");
+      for (const auto& row:*rows) std::printf(" %d:%d",row.character,row.port);
+      std::printf("\n");
+    }
+    if (!changed) return;
+    if (m_route.current.mode == party::SceneMode::Standard) {
+      StopRumble();
+      std::printf("[8pm] guest participant routing: T1=%s T2=%s T3=%s T4=%s\n",
+                  OwnerName(EffectiveOwner(0)),OwnerName(EffectiveOwner(1)),
+                  OwnerName(EffectiveOwner(2)),OwnerName(EffectiveOwner(3)));
+    } else {
+      std::printf("[8pm] captured eight-character board roster\n");
+    }
     UpdatePartyTitle();
   }
 
@@ -428,6 +451,8 @@ private:
              party::SceneModeName(m_route.current.mode);
     for (int t=0;t<party::kTeams;++t)
       title += " T" + std::to_string(t+1) + ":" + OwnerName(EffectiveOwner(t));
+    if (m_route.current.mode==party::SceneMode::Standard)
+      title += m_route.selected[0] ? " | GUEST SELECTION" : " | DEFAULT / HANDOFF";
     if (m_party.Count()<party::kSeats) {
       if (m_reclaim_seat>=0)
         title += " | Reclaim P" + std::to_string(m_reclaim_seat+1) + ": Cross/A";

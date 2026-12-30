@@ -316,6 +316,8 @@ void NativeHost::OnField(void *context, u64 field) {
     const auto& a=mp7::ActiveRegion().start_at;
     self->m_window->ObservePartyScene(party::ReadScene(self->m_core.Ram(),
         self->m_core.RamSize(), {a.overlay_table,a.current_overlay}));
+    self->m_window->ObservePartyRoster(party::ReadRoster(self->m_core.Ram(),
+        self->m_core.RamSize(),a.player_config));
   }
   if (self->m_window && !self->m_window->Pump()) {
     std::fprintf(stderr, "[native] the window was closed\n");

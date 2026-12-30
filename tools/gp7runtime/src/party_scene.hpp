@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include "party_input.hpp"
+#include "party_participants.hpp"
 
 namespace gp7::party {
 enum class SceneMode { Unknown, Menu, Split, Standard };
@@ -101,6 +102,34 @@ struct Routing {
   Scene candidate{};
   int stable_fields=0;
   std::array<std::optional<Owner>, kTeams> forced{};
+  std::optional<Pairs> board_pairs;
+  std::optional<Roster> roster_candidate;
+  int roster_fields=0;
+  Selection selected{};
+  // Keep scene and roster stability independent: participant changes must not
+  // clear the user's manual handoff or cause the overlay debounce to restart.
+  bool ObserveRoster(const std::optional<Roster>& sample) {
+    if (candidate!=current) return false;
+    if (sample!=roster_candidate) { roster_candidate=sample; roster_fields=1; }
+    else if (roster_fields<4) ++roster_fields;
+    if (!sample || roster_fields!=3) return false;
+    if (IsBoard(current.name)) {
+      if (const auto pairs=BoardPairs(*sample); pairs && !board_pairs) {
+        board_pairs=pairs;
+        return true;
+      }
+      // Reordering rows for a minigame must never flip the original seats.
+      // Once latched, the mapping stays fixed for this board session.
+      return false;
+    }
+    if (current.mode!=SceneMode::Standard || !board_pairs) return false;
+    const auto resolved=ResolveParticipants(*board_pairs,*sample);
+    // Loading/partial or unexpected roster shapes keep the last reliable
+    // selection for this scene. On entry it is empty (default left).
+    if (!resolved || *resolved==selected) return false;
+    selected=*resolved;
+    return true;
+  }
   bool Observe(const Scene& sample) {
     if (sample != candidate) { candidate=sample; stable_fields=1; }
     else if (stable_fields < 3) ++stable_fields;
@@ -109,6 +138,11 @@ struct Routing {
     // Short observations never discard a host's manual choice.
     current=candidate;
     forced.fill(std::nullopt);
+    selected.fill(std::nullopt);
+    roster_candidate.reset(); roster_fields=0;
+    // Main-menu/file selection ends a board session; results do not.
+    if (current.name=="bootdll" || current.name=="bootmp7dll" || current.name=="fileseldll" ||
+        current.name=="selmenudll" || current.name=="mdsel7dll" || current.name=="mdparty7dll") board_pairs.reset();
     return true;
   }
   Owner Effective(int team, bool left, bool right) const {
@@ -119,7 +153,12 @@ struct Routing {
       if (wanted==Owner::Right && !right && left) return Owner::Left;
       return wanted;
     }
-    if (current.mode == SceneMode::Standard) return left || !right ? Owner::Left : Owner::Right;
+    if (current.mode == SceneMode::Standard) {
+      const auto wanted=selected[team].value_or(Owner::Left);
+      if (wanted==Owner::Left && !left && right) return Owner::Right;
+      if (wanted==Owner::Right && !right && left) return Owner::Left;
+      return wanted;
+    }
     return Owner::Split;
   }
   bool SharedNavigation(int team) const {

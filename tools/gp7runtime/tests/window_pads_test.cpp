@@ -67,7 +67,6 @@ void Key(SDL_Scancode code) {
 
 int main(int argc, char **) {
   // The window may not get the focus; real pads on this PC are left out.
-  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
   for (const char *hint : {SDL_HINT_JOYSTICK_HIDAPI, SDL_HINT_XINPUT_ENABLED, SDL_HINT_JOYSTICK_RAWINPUT,
                            SDL_HINT_JOYSTICK_WGI, SDL_HINT_JOYSTICK_DIRECTINPUT, SDL_HINT_JOYSTICK_GAMEINPUT})
     SDL_SetHint(hint, "0");
@@ -168,6 +167,7 @@ int main(int argc, char **) {
   }
   window=gp7::Window::Open("8PM virtual phones",320,240,false,gp7::DefaultControlBindings(),true,false);
   if (!window) { std::printf("no 8PM window\n"); return 2; }
+  CHECK(SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,false));
   PumpAll(*window);
   for (int i=0;i<8;++i) {
     Stick(phones[i],SDL_GAMEPAD_AXIS_LEFTX,i%2 ? -32768 : 32767);
@@ -200,6 +200,16 @@ int main(int argc, char **) {
   CHECK(window->Pad(0).stickX==255 && window->Pad(0).substickX==128);
   Stick(phones[0],SDL_GAMEPAD_AXIS_LEFTX,0);
   PumpAll(*window);
+  // A recorded board pair can select the right partner for a standard game.
+  gp7::party::Roster board{};
+  for (int i=0;i<8;++i) board[i]={i,i%4,0,i%4,0};
+  for (int i=0;i<3;++i) window->ObservePartyScene({4,gp7::party::SceneMode::Split,"w01dll"});
+  for (int i=0;i<3;++i) window->ObservePartyRoster(board);
+  for (int i=0;i<3;++i) window->ObservePartyScene({1,gp7::party::SceneMode::Standard,"m701dll"});
+  auto active=board; active[0]=board[4];
+  for (int i=0;i<3;++i) window->ObservePartyRoster(active);
+  PumpAll(*window);
+  CHECK(window->Pad(0).stickX==255 && window->Pad(0).substickX==128);
   for (int i=0;i<3;++i) window->ObservePartyScene({2,gp7::party::SceneMode::Menu,"bootdll"});
   CHECK(window->Pad(0).stickX==255 && window->Pad(0).substickX==255);
   for (int i=0;i<3;++i) window->ObservePartyScene({3,gp7::party::SceneMode::Split,"m707dll"});
