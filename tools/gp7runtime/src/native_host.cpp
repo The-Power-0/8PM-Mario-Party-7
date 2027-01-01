@@ -330,6 +330,30 @@ void NativeHost::OnField(void *context, u64 field) {
     if (self->m_netplay)
       self->m_netplay->Quit();
   }
+  if (self->m_window && self->m_window->IsPartyMode() && !self->m_netplay) {
+    if (self->m_window->TakePartyTraceToggle()) {
+      if (self->m_party_trace_begin) {
+        std::printf("[8pm-trace] END field=%llu (manual)\n",static_cast<unsigned long long>(field));
+        self->m_party_trace_begin=0;
+      } else {
+        self->m_party_trace_begin=field;
+        std::printf("[8pm-trace] BEGIN field=%llu region=%s (Ctrl+F8 ends capture)\n",
+                    static_cast<unsigned long long>(field),mp7::ActiveRegion().id);
+      }
+    }
+    if (self->m_party_trace_begin) {
+      const auto elapsed=field-self->m_party_trace_begin;
+      if (elapsed>=1200) {
+        std::printf("[8pm-trace] END field=%llu (limit)\n",static_cast<unsigned long long>(field));
+        self->m_party_trace_begin=0;
+      } else if (elapsed%4==0) {
+        const auto& a=mp7::ActiveRegion().start_at;
+        const auto scene=party::ReadScene(self->m_core.Ram(),self->m_core.RamSize(),
+                                          {a.overlay_table,a.current_overlay});
+        self->m_core.LogPartyFieldTrace(scene.name);
+      }
+    }
+  }
   if (self->m_window)
     self->WindowExtras(field);
   if (!self->m_automation.empty() && field % 30 == 0)
@@ -487,6 +511,10 @@ void NativeHost::TapResetButton() {
 }
 
 void NativeHost::OnStateLoaded() {
+  if (m_party_trace_begin) {
+    std::printf("[8pm-trace] END (state loaded)\n");
+    m_party_trace_begin=0;
+  }
   m_sram_dirty = false;
   m_pace_started = false;
   m_pace_field = 0;

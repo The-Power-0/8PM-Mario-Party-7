@@ -138,16 +138,17 @@ public:
     if (!m_party_mode) return;
     const bool changed=m_route.ObserveRoster(rows);
     if (rows && m_route.roster_fields==3 && m_route.current.mode==party::SceneMode::Standard) {
-      std::printf("[8pm] standard roster (character:port):");
-      for (const auto& row:*rows) std::printf(" %d:%d",row.character,row.port);
+      std::printf("[8pm] standard roster (character:port:type):");
+      for (const auto& row:*rows) std::printf(" %d:%d:%d",row.character,row.port,row.type);
       std::printf("\n");
     }
     if (!changed) return;
     if (m_route.current.mode == party::SceneMode::Standard) {
       StopRumble();
-      std::printf("[8pm] guest participant routing: T1=%s T2=%s T3=%s T4=%s\n",
-                  OwnerName(EffectiveOwner(0)),OwnerName(EffectiveOwner(1)),
-                  OwnerName(EffectiveOwner(2)),OwnerName(EffectiveOwner(3)));
+      std::printf("[8pm] guest participant routing:");
+      for (int p=0;p<party::kTeams;++p)
+        std::printf(" pad%d=T%d:%s",p+1,m_route.SourceTeam(p)+1,OwnerName(EffectiveOwner(p)));
+      std::printf("\n");
     } else {
       std::printf("[8pm] captured eight-character board roster\n");
     }
@@ -172,6 +173,9 @@ public:
           m_screenshot = true;
         } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F10) {
           m_overlay_toggle = true;
+        } else if (!event.key.repeat && m_party_mode && event.key.scancode == SDL_SCANCODE_F8 &&
+                   (event.key.mod & SDL_KMOD_CTRL)) {
+          m_party_trace_toggle=true;
         } else if (!event.key.repeat && event.key.scancode == SDL_SCANCODE_F9 && m_party_mode) {
           if (event.key.mod & SDL_KMOD_SHIFT) {
             m_route.Auto();
@@ -215,7 +219,7 @@ public:
           if (seat >= 0 && event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
             m_route.Toggle(seat);
             StopRumble();
-            std::printf("[8pm] team %d: %s\n", seat / 2 + 1, OwnerName(EffectiveOwner(seat/2)));
+            std::printf("[8pm] manual handoff requested by seat %d (team %d)\n", seat+1, seat/2+1);
             UpdatePartyTitle();
           } else if (seat < 0 && event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH &&
                      m_party_devices.contains(id)) {
@@ -266,13 +270,15 @@ public:
     if (m_party_mode) {
       if (port < 0 || port >= party::kTeams) return;
       if (on && !(SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS)) on = false;
-      for (int seat = port * 2; seat < port * 2 + 2; ++seat) {
-        const auto owner = EffectiveOwner(port);
+      const auto team=m_route.SourceTeam(port);
+      const auto owner = EffectiveOwner(port);
+      if (owner==party::Owner::None) return;
+      for (int seat = team * 2; seat < team * 2 + 2; ++seat) {
         const bool active = owner == party::Owner::Split ||
             owner == (seat % 2 ? party::Owner::Right : party::Owner::Left);
+        if (!active) continue;
         if (auto *pad = PartyDevice(m_party.id[seat]))
-          SDL_RumbleGamepad(pad, on && active ? 0xFFFF : 0, on && active ? 0xFFFF : 0,
-                            on && active ? 2000 : 0);
+          SDL_RumbleGamepad(pad, on ? 0xFFFF : 0, on ? 0xFFFF : 0,on ? 2000 : 0);
       }
       return;
     }
@@ -300,6 +306,7 @@ public:
   }
   bool TakeScreenshotRequest() override { return std::exchange(m_screenshot, false); }
   bool TakeOverlayToggle() override { return std::exchange(m_overlay_toggle, false); }
+  bool TakePartyTraceToggle() override { return std::exchange(m_party_trace_toggle,false); }
   bool TakeResized() override { return std::exchange(m_resized, false); }
   bool TakeEscapePressed() override { return std::exchange(m_escape, false); }
   bool IsMinimized() const override {
@@ -331,7 +338,8 @@ public:
         if (!pad || !SDL_GamepadConnected(pad)) return neutral;
         return PadFromGamepad(m_controls, ReadGamepad(pad));
       };
-      const auto left=read(2*port), right=read(2*port+1);
+      const int team=m_route.SourceTeam(port);
+      const auto left=read(2*team), right=read(2*team+1);
       if (m_route.SharedNavigation(port))
         return party::ComposeMenu(left,right,PAD_TRIGGER_L,PAD_TRIGGER_R);
       return party::Compose(left,right,m_route.Effective(port,left.isConnected,right.isConnected),
@@ -366,8 +374,10 @@ public:
       ++m_validation_age;
       m_validation_menu=menu;
       m_validation_probe=party::ScheduledProbe(m_validation_age,menu);
-      for (int port=0;port<party::kTeams;++port)
+      for (int port=0;port<party::kTeams;++port) {
         m_validation_owners[port]=EffectiveOwner(port);
+        m_validation_sources[port]=m_route.SourceTeam(port);
+      }
       m_validation_live=m_validation_probe.seat>=0;
       SetValidationProbe(m_validation_probe);
       for (int i=0;i<party::kSeats;++i) ValidationButton(i,SDL_GAMEPAD_BUTTON_START,false);
@@ -406,7 +416,7 @@ public:
   }
   void ValidationGuestPad(int port, const GCPadStatus& pad) override {
     if (!m_validation_live || m_validation_complete || port<0 || port>=party::kTeams) return;
-    if (!party::MatchesProbe(pad,port,m_validation_probe,m_validation_owners[port],
+    if (!party::MatchesProbe(pad,m_validation_sources[port],m_validation_probe,m_validation_owners[port],
                              m_validation_menu,PAD_BUTTON_A,PAD_TRIGGER_L,PAD_TRIGGER_R)) {
       if (m_validation_ok)
         std::fprintf(stderr,"[validation] FAIL guest routing seat=%d port=%d button=%04x stick=%u,%u C=%u,%u triggers=%u,%u\n",
@@ -539,6 +549,31 @@ private:
     ValidationCheck(recovery && EffectiveOwner(0)==party::Owner::Right,"disconnect fallback and same-seat reclaim");
     observe({3,party::SceneMode::Split,"m707dll"});
     ValidationCheck(ValidationSweep(party::Owner::Split),"scene restores split controls");
+    // Exercise actual SDL virtual pads with each selected seat compacted to
+    // guest port zero. All seven other controllers must be neutral there.
+    observe({40,party::SceneMode::Split,"w01dll"});
+    roster(board);
+    observe({1,party::SceneMode::Standard,"m701dll"});
+    bool solo_ok=true;
+    for (int selected_seat=0;selected_seat<party::kSeats;++selected_seat) {
+      party::Roster solo{};
+      solo[0]={board[selected_seat/2+(selected_seat%2)*4].character,0,0,0,0};
+      roster(solo);
+      const auto side=selected_seat%2?party::Owner::Right:party::Owner::Left;
+      for (int probe_seat=0;probe_seat<party::kSeats;++probe_seat) {
+        const party::Probe probe{probe_seat,true,true};
+        SetValidationProbe(probe);
+        FlushValidationEvents();
+        for (int port=0;port<party::kTeams;++port)
+          solo_ok &= party::MatchesProbe(Pad(port),port==0?selected_seat/2:port,
+            probe,port==0?side:party::Owner::None,false,PAD_BUTTON_A,PAD_TRIGGER_L,PAD_TRIGGER_R);
+      }
+    }
+    SetValidationProbe({});
+    FlushValidationEvents();
+    ValidationCheck(solo_ok,"all eight SDL seats isolated in solo guest-port-zero routing");
+    observe({3,party::SceneMode::Split,"m707dll"});
+    ValidationCheck(ValidationSweep(party::Owner::Split),"solo exit restores split controls");
     // Actual loss of window focus is optional, depending on host desktop policy.
     if (auto* other=SDL_CreateWindow("8PM validation focus probe",240,100,0)) {
       SDL_RaiseWindow(other);
@@ -664,12 +699,15 @@ private:
       auto* pad=PartyDevice(m_party.id[seat]);
       return pad && SDL_GamepadConnected(pad);
     };
-    return m_route.Effective(port,connected(port*2),connected(port*2+1));
+    const int team=m_route.SourceTeam(port);
+    if (team<0) return party::Owner::None;
+    return m_route.Effective(port,connected(team*2),connected(team*2+1));
   }
   static const char *OwnerName(party::Owner owner) {
     switch (owner) {
       case party::Owner::Left: return "LEFT";
       case party::Owner::Right: return "RIGHT";
+      case party::Owner::None: return "IDLE";
       default: return "SPLIT";
     }
   }
@@ -679,9 +717,10 @@ private:
     title += " | 8PM " + std::to_string(m_party.Count()) + "/8 AUTO:" +
              party::SceneModeName(m_route.current.mode);
     for (int t=0;t<party::kTeams;++t)
-      title += " T" + std::to_string(t+1) + ":" + OwnerName(EffectiveOwner(t));
+      title += " P" + std::to_string(t+1) + ":T" +
+               std::to_string(m_route.SourceTeam(t)+1) + "/" + OwnerName(EffectiveOwner(t));
     if (m_route.current.mode==party::SceneMode::Standard)
-      title += m_route.selected[0] ? " | GUEST SELECTION" : " | DEFAULT / HANDOFF";
+      title += m_route.HasSelection() ? " | GUEST SELECTION" : " | DEFAULT / HANDOFF";
     if (m_party.Count()<party::kSeats) {
       if (m_reclaim_seat>=0)
         title += " | Reclaim P" + std::to_string(m_reclaim_seat+1) + ": Cross/A";
@@ -923,6 +962,7 @@ private:
   bool m_open = true;
   bool m_screenshot = false;
   bool m_overlay_toggle = false;
+  bool m_party_trace_toggle=false;
   bool m_resized = false;
   bool m_escape = false;
   StateSlotRequest m_state_slot{};
@@ -940,6 +980,7 @@ private:
   bool m_validation_live=false;
   bool m_validation_menu=false;
   std::array<party::Owner,party::kTeams> m_validation_owners{};
+  std::array<int,party::kTeams> m_validation_sources{};
   std::uint64_t m_instruction_age=0;
   party::Seats m_party;
   party::Routing m_route;

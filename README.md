@@ -28,7 +28,7 @@ Portable Windows launcher and eight-controller bridge for the game's native eigh
 
 ## Get started
 
-**Documented release:** [v0.1.0-alpha.5](https://github.com/The-Power-0/8PM-Mario-Party-7/releases/tag/v0.1.0-alpha.5). Download the Windows ZIP and use setup with your own supported Mario Party 7 disc dump. Connect eight separate gamepads and choose a native eight-player mode; ordinary four-player minigames remain four-player with teammate handoff.
+**Documented release:** [v0.1.0-alpha.6](https://github.com/The-Power-0/8PM-Mario-Party-7/releases/tag/v0.1.0-alpha.6). Download the Windows ZIP and use setup with your own supported Mario Party 7 disc dump. Connect eight separate gamepads and choose a native eight-player mode; ordinary four-player minigames remain four-player with teammate handoff.
 
 Use **Update / Repair** to upgrade an existing portable installation; back up saves first. The QR Controller profile is bundled.
 

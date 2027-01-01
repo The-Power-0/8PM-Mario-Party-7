@@ -1,11 +1,11 @@
-## 8PM Mario Party 7 — 0.1.0-alpha.5: Automated Validation
+## 8PM Mario Party 7 — 0.1.0-alpha.6: Selected Player Routing
 
-- New `8PM-Validate.bat` and `8PM-Validate.ps1` in the portable install. Run the quick or default 19-case suite without any phones or manual gameplay.
-- Eight SDL virtual gamepads pass through the real lobby and routing system. Checks cover seat assignment and readiness, stick/trigger/face-button isolation, synthetic participant selection, manual handoff, reconnect and split restoration.
-- Direct-start runs now require the real requested guest overlay to load and remain loaded, with all eight seat probes observed at the guest PADRead boundary. The instruction-screen driver attempts START and A rather than assuming menu selection starts gameplay.
-- Each case uses a fresh local test profile, a bounded runtime, explicit pass/fail and a compact ZIP report. Existing compiled game modules and saves are retained.
-- The Windows release workflow runs the game-independent routing and SDL virtual-device fixture tests before publishing.
+- Route ordinary minigame participants by the character-to-seat mapping established on the board, not by assuming the guest pad is the original team's pad.
+- Support partial human rosters, including solo DK/Bowser events and selected-teammate/duel scenarios. A selected character can be assigned to a different guest pad; CPU/unset rows and conflicting assignments do not automatically grant controller ownership.
+- Neutralize unassigned guest ports once a valid partial selection is observed. Native eight-player split controls are restored automatically when the overlay changes; Back/Select handoff and F9 / Shift+F9 overrides remain available.
+- Expanded pure-host tests for all eight seats on all four destination pads, ambiguous inputs, partial and changing rosters, split restoration, and an SDL virtual-controller solo routing fixture.
+- New optional **Ctrl+F8** timing capture in the local game. Press just before a turn introduction starts and again when the dice/board controls become available. It ends automatically after 1,200 fields and writes sampled execution addresses (not game data or memory contents) to `user/Logs/host.log` with the prefix `[8pm-trace]`. This does **not** change game speed yet.
 
-**Experimental:** These diagnostics do not prove natural board-to-minigame transitions, full minigame completion, graphics/audio, or real QR phone transport. The validator uses a Null renderer and direct-start guest scenarios. Standard four-player minigames still use one active partner per team.
+Use portable setup's **Update / Repair** to upgrade. Save files and matching compiled game modules are retained. No disc or game assets are distributed.
 
-Update existing installations with the portable setup's **Update / Repair** option. Do not recompile identical game inputs unnecessarily. Run setup to finish missing overlay packs before validation; no disc, game files or textures are shipped.
+**Experimental:** The routing fix is tested with synthetic guest roster and controller fixtures. Natural board-to-DK/duel transitions, QR phone transport and exact intro timing still require an actual board session. Automatic intro shortening is deliberately deferred until a real capture identifies the animation safely.

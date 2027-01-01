@@ -26,7 +26,7 @@ int main() {
   CHECK(ScheduledProbe(38,false).seat==-1 && ScheduledProbe(42,false).seat==1);
   CHECK(ScheduledProbe(114,false).seat==7 && ScheduledProbe(126,false).seat==0);
   CHECK(!ScheduledProbe(30,true).button);
-  for (auto owner:{Owner::Split,Owner::Left,Owner::Right}) {
+  for (auto owner:{Owner::Split,Owner::Left,Owner::Right,Owner::None}) {
     for (bool menu:{false,true}) {
       if (menu && owner!=Owner::Split) continue;
       for(int seat=0;seat<8;++seat) for(int port=0;port<4;++port) {
@@ -182,9 +182,51 @@ int main() {
   CHECK(match.Effective(1,true,true)==Owner::Split);
   CHECK(!match.Observe(standard) && !match.Observe(standard) && match.Observe(standard));
   active[0]=active[1];
-  CHECK(!ResolveParticipants(*pairs,active));
-  CHECK(!match.ObserveRoster(active) && !match.ObserveRoster(active) && !match.ObserveRoster(active));
-  CHECK(match.Effective(1,true,true)==Owner::Left);
+  // A contradictory/duplicate participant on one port must not invalidate
+  // unrelated ports. The duplicate identical row is harmless.
+  CHECK(ResolveParticipants(*pairs,active));
+  CHECK(!match.ObserveRoster(active) && !match.ObserveRoster(active) && match.ObserveRoster(active));
+  CHECK(match.Effective(1,true,true)==Owner::None);
+  // Solo DK/Bowser and teammate-choice events: all eight physical seats must
+  // reach any declared guest destination, including remapped port zero.
+  for (int seat=0;seat<kSeats;++seat) for (int port=0;port<kTeams;++port) {
+    Routing solo;
+    for(int i=0;i<3;++i) solo.Observe(board_scene);
+    for(int i=0;i<3;++i) solo.ObserveRoster(board);
+    for(int i=0;i<3;++i) solo.Observe(standard);
+    Roster only{};
+    only[0]={(*pairs)[seat/2][seat%2],port,0,0,0};
+    // A CPU row, plus invalid/unset rows, must not drive a pad.
+    only[1]={(*pairs)[(seat/2+1)%4][0],(port+1)%4,0,0,1};
+    for(int i=0;i<3;++i) solo.ObserveRoster(only);
+    CHECK(solo.HasSelection() && solo.SourceTeam(port)==seat/2);
+    for(int p=0;p<kTeams;++p) {
+      const auto owner=solo.Effective(p,true,true);
+      CHECK(owner==(p==port ? (seat%2?Owner::Right:Owner::Left) : Owner::None));
+      const int team=solo.SourceTeam(p);
+      const auto routed=Compose(pads[team*2],pads[team*2+1],owner,L,R);
+      CHECK(routed.stickX==(p==port ? pads[seat].stickX : 128));
+    }
+    // Invalid/loading observations keep the last stable routing.
+    for(int i=0;i<3;++i) solo.ObserveRoster(Roster{});
+    CHECK(solo.SourceTeam(port)==seat/2);
+    solo.ForceSplit();
+    for(int p=0;p<kTeams;++p) CHECK(solo.SourceTeam(p)==p && solo.Effective(p,true,true)==Owner::Split);
+    solo.Auto();
+    CHECK(solo.SourceTeam(port)==seat/2);
+    for(int i=0;i<3;++i) solo.Observe(board_scene);
+    for(int p=0;p<kTeams;++p) CHECK(solo.SourceTeam(p)==p && solo.Effective(p,true,true)==Owner::Split);
+  }
+  // Two different selected teammates in one duel may be on two different
+  // guest ports. Ambiguous participants on a third port are never guessed.
+  Roster duel{};
+  duel[0]={(*pairs)[3][1],0,0,0,0};
+  duel[1]={(*pairs)[3][0],1,0,0,0};
+  duel[2]={(*pairs)[0][0],2,0,0,0};
+  duel[3]={(*pairs)[1][0],2,0,0,0};
+  const auto duel_routes=ResolveParticipants(*pairs,duel);
+  CHECK(duel_routes && (*duel_routes)[0]->source_team==3 && (*duel_routes)[0]->owner==Owner::Right);
+  CHECK((*duel_routes)[1]->source_team==3 && (*duel_routes)[1]->owner==Owner::Left && !(*duel_routes)[2]);
   // Setup updates must neither overwrite local data nor rewrite equal binaries.
   namespace fs=std::filesystem;
   namespace update=mp7::update;

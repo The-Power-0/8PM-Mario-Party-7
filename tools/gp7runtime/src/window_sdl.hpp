@@ -42,6 +42,7 @@ public:
   virtual bool ValidationTick(std::uint64_t) { return false; }
   virtual void ValidationGuestPad(int, const GCPadStatus&) {}
   virtual bool ValidationReport() { return false; }
+  virtual bool TakePartyTraceToggle() { return false; }
   // The state of a GameCube controller on `port` (0-3), from the last Pump.
   virtual GCPadStatus Pad(int port) = 0;
   // The game's rumble motor for `port` (the pad on that port; none on the keyboard).

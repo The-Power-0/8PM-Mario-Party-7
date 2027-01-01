@@ -10,7 +10,13 @@ struct PlayerRow {
   bool operator==(const PlayerRow&) const = default;
 };
 using Roster=std::array<PlayerRow,kSeats>;
-using Selection=std::array<std::optional<Owner>,kTeams>;
+struct Participant {
+  int source_team=-1;
+  Owner owner=Owner::Left;
+  bool operator==(const Participant&) const = default;
+};
+// Indexed by the guest's destination pad, not the original physical team.
+using Selection=std::array<std::optional<Participant>,kTeams>;
 
 inline std::optional<Roster> ReadRoster(const std::uint8_t* ram,std::size_t size,std::uint32_t address) {
   constexpr std::uint32_t base=0x80000000u, end=0x81800000u;
@@ -40,18 +46,32 @@ inline std::optional<Pairs> BoardPairs(const Roster& rows) {
   if (std::any_of(count.begin(),count.end(),[](int c){return c!=2;})) return std::nullopt;
   return out;
 }
-// Standard four-port minigames may present the selected four characters in
-// the first four configuration rows. Require exactly one matching character
-// per physical port. Never infer a side from the minigame's row order.
+// Standard games describe their participants in the leading four rows. Solo
+// and duel events need not populate all four rows, and a selected character
+// may be assigned a different guest pad from the original board pad. Resolve
+// by character across ALL original pairs, then route to the declared guest pad.
+// CPU/unset rows cannot confer ownership; contradictory rows are not guessed.
 inline std::optional<Selection> ResolveParticipants(const Pairs& board,const Roster& rows) {
   Selection out{};
+  std::array<bool,kTeams> conflict{};
   for (int i=0;i<kTeams;++i) {
     const auto& r=rows[i];
-    if (r.port<0 || r.port>=kTeams || out[r.port]) return std::nullopt;
-    if (r.character==board[r.port][0]) out[r.port]=Owner::Left;
-    else if (r.character==board[r.port][1]) out[r.port]=Owner::Right;
-    else return std::nullopt;
+    if (r.type!=0 || r.port<0 || r.port>=kTeams || r.character<0) continue;
+    std::optional<Participant> source;
+    for (int t=0;t<kTeams;++t) {
+      if (r.character==board[t][0]) source=Participant{t,Owner::Left};
+      if (r.character==board[t][1]) source=Participant{t,Owner::Right};
+    }
+    if (!source) continue;
+    if (out[r.port] && out[r.port]!=source) conflict[r.port]=true;
+    else out[r.port]=source;
   }
+  // A physical participant cannot drive multiple guest pads.
+  for (int p=0;p<kTeams;++p) for(int q=p+1;q<kTeams;++q)
+    if (out[p] && out[p]==out[q]) conflict[p]=conflict[q]=true;
+  for (int p=0;p<kTeams;++p) if (conflict[p]) out[p].reset();
+  if (std::none_of(out.begin(),out.end(),[](const auto& p){return p.has_value();}))
+    return std::nullopt;
   return out;
 }
 inline bool IsBoard(std::string_view name) {

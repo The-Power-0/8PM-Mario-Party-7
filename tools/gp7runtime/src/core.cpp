@@ -1040,6 +1040,23 @@ void Core::ProfileField() {
   }
 }
 
+void Core::LogPartyFieldTrace(std::string_view scene) {
+  std::unordered_map<u32,u32> counts;
+  const auto n=std::min(m_pc_sample_count,kPcSamples);
+  for(u32 i=0;i<n;++i) ++counts[m_pc_ring[i]];
+  std::vector<std::pair<u32,u32>> top(counts.begin(),counts.end());
+  std::sort(top.begin(),top.end(),[](const auto& a,const auto& b){
+    return a.second!=b.second ? a.second>b.second : a.first<b.first;
+  });
+  const auto module=RamSize()>=0x30CC ? LoadBig(Ram()+0x30C8,4) : 0;
+  std::printf("[8pm-trace] field=%llu scene=%.*s module=%08X pc=%08X lr=%08X samples=%u",
+    static_cast<unsigned long long>(m_fields),int(scene.size()),scene.data(),
+    unsigned(module),m_cpu.pc,m_cpu.lr,n);
+  for(std::size_t i=0;i<std::min(top.size(),std::size_t(12));++i)
+    std::printf(" %08X:%u",top[i].first,top[i].second);
+  std::printf("\n");
+}
+
 void Core::ReportStuck(const char *why) {
   std::unordered_map<u32, u32> counts;
   for (u32 i = 0; i < std::min(m_pc_sample_count, kPcSamples); ++i)

@@ -11,7 +11,7 @@ namespace gp7::party {
 using Device = std::uint32_t;
 inline constexpr int kSeats = 8;
 inline constexpr int kTeams = 4;
-enum class Owner { Split, Left, Right };
+enum class Owner { Split, Left, Right, None };
 
 struct Seats {
   std::array<Device, kSeats> id{};
@@ -91,6 +91,7 @@ Pad Compose(const Pad &left, const Pad &right, Owner owner,
   if (owner == Owner::Right) return right;
   Pad result{};
   result.isConnected = left.isConnected || right.isConnected;
+  if (owner == Owner::None) return result;
   const std::uint16_t shared = static_cast<std::uint16_t>(~(bit_l | bit_r));
   if (left.isConnected) {
     result.stickX = left.stickX;

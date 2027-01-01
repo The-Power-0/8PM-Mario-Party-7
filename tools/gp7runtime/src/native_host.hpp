@@ -229,6 +229,7 @@ private:
   Netplay *m_netplay = nullptr;
   u64 m_poke_field = 0;  // GP7_NETPLAY_TEST_POKE: change one RAM byte at that field
   bool m_pace_started = false;
+  u64 m_party_trace_begin=0;
   std::chrono::steady_clock::time_point m_pace_start;
   std::function<u64()> m_field_cycles;
   u64 m_pace_field = 0;                    // the last field counted in m_pace_elapsed

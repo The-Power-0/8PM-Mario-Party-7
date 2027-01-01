@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -114,6 +115,8 @@ public:
   // pacing (so the renderer presents each frame when its field is due). Any thread.
   std::chrono::steady_clock::time_point HostTimeForCycles(u64 cycles) const;
   void ProfileField();
+  // Diagnostic: log only sampled instruction addresses/counts, not guest memory.
+  void LogPartyFieldTrace(std::string_view scene);
 
   void PrintStats();
 

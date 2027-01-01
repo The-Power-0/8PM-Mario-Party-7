@@ -44,3 +44,32 @@ The host reads the active region's overlay table/current overlay with bounded, b
 Controller identity is session-local, and an unassigned device cannot evict an occupied seat. Reconnecting explicitly fills a selected vacant slot. The lobby retains existing SDL handles across launch. The QR layout uses a PlayStation virtual gamepad with default SDL bindings and requires no change to per-game or driver profiles.
 
 Local synthetic tests cover the overlay table, invalid pointers, classification, debounce, ownership, readiness and swaps. Windows CI exercises real SDL virtual gamepads and verifies the HTML command contract. These tests are not substitutes for live game/phone acceptance.
+
+## Selected-player routing (alpha.6)
+
+A standard minigame's leading four configuration rows may include CPU or unset
+entries or a human participant assigned to a different guest pad. The host now
+resolves each human character against the original eight board seats, independent
+of the destination pad. Unique matches take full-pad ownership; after a valid
+partial selection, unmapped ports are neutral. Conflicting assignments do not
+confer ownership, and completely unresolved snapshots retain the last reliable
+selection. The split ABI is restored at stable overlay transitions. Manual
+Back/Select handoff applies to the source team; the F9 split override restores the
+original four physical team ports. If both teammates occupy separate guest pads,
+automatic or manual handoff cannot make one controller drive both.
+
+Synthetic tests cover all eight physical seats at every guest destination,
+two-participant rosters, conflicting rows and scene restoration. The SDL
+preflight exercises all eight selected seats compacted to guest pad zero. These
+fixtures test host routing, not the retail game's natural selection behavior.
+
+### Live turn-intro timing capture
+
+In a local eight-seat session, press **Ctrl+F8** immediately before the turn
+introduction, then again as soon as board/dice controls are available. The host
+logs a bounded sample of guest execution addresses every four fields, including
+scene, module pointer, and field number, to `user/Logs/host.log` (look for
+`[8pm-trace]`). It stops automatically after 1,200 fields (about 20–24 seconds
+of guest time), or upon loading a save state. No RAM dumps, game assets, or
+input contents are logged by this capture. It does not alter pacing or guest
+state. A real trace is needed before targeting the turn-intro animation.

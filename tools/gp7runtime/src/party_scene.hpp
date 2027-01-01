@@ -102,6 +102,7 @@ struct Routing {
   Scene candidate{};
   int stable_fields=0;
   std::array<std::optional<Owner>, kTeams> forced{};
+  bool split_override=false;
   std::optional<Pairs> board_pairs;
   std::optional<Roster> roster_candidate;
   int roster_fields=0;
@@ -124,8 +125,8 @@ struct Routing {
     }
     if (current.mode!=SceneMode::Standard || !board_pairs) return false;
     const auto resolved=ResolveParticipants(*board_pairs,*sample);
-    // Loading/partial or unexpected roster shapes keep the last reliable
-    // selection for this scene. On entry it is empty (default left).
+    // A completely unresolved/loading roster keeps the last reliable selection.
+    // A valid partial roster is intentional for solo/duel games.
     if (!resolved || *resolved==selected) return false;
     selected=*resolved;
     return true;
@@ -138,6 +139,7 @@ struct Routing {
     // Short observations never discard a host's manual choice.
     current=candidate;
     forced.fill(std::nullopt);
+    split_override=false;
     selected.fill(std::nullopt);
     roster_candidate.reset(); roster_fields=0;
     // Main-menu/file selection ends a board session; results do not.
@@ -145,34 +147,56 @@ struct Routing {
         current.name=="selmenudll" || current.name=="mdsel7dll" || current.name=="mdparty7dll") board_pairs.reset();
     return true;
   }
-  Owner Effective(int team, bool left, bool right) const {
-    if (team<0 || team>=kTeams) return Owner::Split;
-    if (forced[team]) {
+  bool HasSelection() const {
+    return std::any_of(selected.begin(),selected.end(),[](const auto& p){return p.has_value();});
+  }
+  int SourceTeam(int port) const {
+    if (port<0 || port>=kTeams) return -1;
+    if (current.mode==SceneMode::Standard && selected[port] && !split_override)
+      return selected[port]->source_team;
+    return port;
+  }
+  Owner Effective(int port, bool left, bool right) const {
+    const int team=SourceTeam(port);
+    if (team<0) return Owner::None;
+    if (split_override) return Owner::Split;
+    const auto active_ports=std::count_if(selected.begin(),selected.end(),[&](const auto& p){
+      return p && p->source_team==team;
+    });
+    const bool team_used_elsewhere = current.mode==SceneMode::Standard &&
+      active_ports!=0 && !selected[port];
+    if (!team_used_elsewhere && active_ports<2 && forced[team]) {
       const auto wanted=*forced[team];
       if (wanted==Owner::Left && !left && right) return Owner::Right;
       if (wanted==Owner::Right && !right && left) return Owner::Left;
       return wanted;
     }
     if (current.mode == SceneMode::Standard) {
-      const auto wanted=selected[team].value_or(Owner::Left);
-      if (wanted==Owner::Left && !left && right) return Owner::Right;
-      if (wanted==Owner::Right && !right && left) return Owner::Left;
+      // With explicit participant evidence, unmapped ports stay neutral instead
+      // of giving a non-participant control. Manual handoff remains available.
+      if (HasSelection() && !selected[port]) return Owner::None;
+      const auto wanted=selected[port] ? selected[port]->owner : Owner::Left;
+      // When both teammates own separate guest ports, disconnection must not
+      // let the other teammate drive both ports.
+      if (active_ports<2 && wanted==Owner::Left && !left && right) return Owner::Right;
+      if (active_ports<2 && wanted==Owner::Right && !right && left) return Owner::Left;
       return wanted;
     }
     return Owner::Split;
   }
   bool SharedNavigation(int team) const {
-    return team>=0 && team<kTeams && current.mode == SceneMode::Menu && !forced[team];
+    return team>=0 && team<kTeams && current.mode == SceneMode::Menu && !split_override && !forced[team];
   }
   void Toggle(int seat) {
     if (seat<0 || seat>=kSeats) return;
+    split_override=false;
     auto& value=forced[seat/2];
     const auto wanted=seat%2 ? Owner::Right : Owner::Left;
     if (value && *value==wanted) value.reset();
     else value=wanted;
   }
-  void ForceSplit() { forced.fill(Owner::Split); }
-  void Auto() { forced.fill(std::nullopt); }
+  void ForceSplit() { forced.fill(std::nullopt); split_override=true; }
+  void Auto() { forced.fill(std::nullopt); split_override=false; }
 };
 
 template<class Pad>
